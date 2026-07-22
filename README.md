@@ -6,7 +6,7 @@
 
 ### Companion Code Examples
 
-By **Wendy Wise** (O'Reilly Media)
+By **Wendy L. Wise** (O'Reilly Media)
 
 </div>
 
