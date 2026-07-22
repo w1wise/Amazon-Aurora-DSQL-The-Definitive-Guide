@@ -1,0 +1,62 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 2 - IAM roles for DSQL least-privilege access
+
+Parameters:
+  ClusterArn:
+    Type: String
+    Description: ARN of the DSQL cluster
+
+Resources:
+  AppRuntimeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: dsql-book-app-runtime
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: dsql-connect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dsql:DbConnect
+                Resource: !Ref ClusterArn
+      Tags:
+        - Key: ManagedBy
+          Value: cloudformation
+
+  MigrationRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: dsql-book-migration
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: dsql-admin
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: dsql:DbConnectAdmin
+                Resource: !Ref ClusterArn
+      Tags:
+        - Key: ManagedBy
+          Value: cloudformation
+
+Outputs:
+  AppRuntimeRoleArn:
+    Value: !GetAtt AppRuntimeRole.Arn
+    Description: "Use with: AWS IAM GRANT app_role TO '<this ARN>'"
+  MigrationRoleArn:
+    Value: !GetAtt MigrationRole.Arn
+    Description: Use for schema migrations only

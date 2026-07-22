@@ -1,0 +1,20 @@
+# Terraform state (may contain sensitive data — account IDs, ARNs, secrets)
+*.tfstate
+*.tfstate.*
+*.tfstate.backup
+
+# Terraform working dirs and provider binaries (downloaded via `terraform init`)
+.terraform/
+.terraform.lock.hcl
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# OS / editor
+.DS_Store
+*.swp
+*~

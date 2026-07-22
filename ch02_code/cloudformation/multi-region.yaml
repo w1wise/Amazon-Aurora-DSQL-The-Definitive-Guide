@@ -1,0 +1,41 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 2 - Multi-region DSQL cluster (deploy in FIRST region, e.g. us-east-1)
+
+Parameters:
+  WitnessRegion:
+    Type: String
+    Default: us-west-2
+  PeerClusterArn:
+    Type: String
+    Description: ARN of the cluster in the second region (leave empty on first deploy, update after creating second stack)
+    Default: ''
+
+Conditions:
+  HasPeer: !Not [!Equals [!Ref PeerClusterArn, '']]
+
+Resources:
+  DSQLCluster:
+    Type: AWS::DSQL::Cluster
+    Properties:
+      DeletionProtectionEnabled: false
+      MultiRegionProperties:
+        WitnessRegion: !Ref WitnessRegion
+        Clusters: !If
+          - HasPeer
+          - [!Ref PeerClusterArn]
+          - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: dsql-book-cluster
+        - Key: ManagedBy
+          Value: cloudformation
+
+Outputs:
+  ClusterId:
+    Value: !GetAtt DSQLCluster.Identifier
+  ClusterArn:
+    Value: !GetAtt DSQLCluster.Arn
+    Export:
+      Name: !Sub '${AWS::StackName}-ClusterArn'
+  ClusterEndpoint:
+    Value: !Sub '${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws'

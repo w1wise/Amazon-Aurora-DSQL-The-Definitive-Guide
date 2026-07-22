@@ -1,0 +1,32 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 2 - Single-region DSQL cluster
+
+Resources:
+  DSQLCluster:
+    Type: AWS::DSQL::Cluster
+    Properties:
+      DeletionProtectionEnabled: false
+      Tags:
+        - Key: Name
+          Value: dsql-book-cfn
+        - Key: Environment
+          Value: dev
+        - Key: ManagedBy
+          Value: cloudformation
+
+Outputs:
+  ClusterId:
+    Value: !GetAtt DSQLCluster.Identifier
+  ClusterArn:
+    Value: !GetAtt DSQLCluster.Arn
+  ClusterEndpoint:
+    Value: !Sub '${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws'
+  ConnectCommand:
+    Value: !Sub >-
+      TOKEN=$(aws dsql generate-db-connect-admin-auth-token
+      --hostname ${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws
+      --region ${AWS::Region}
+      --expires-in 3600) &&
+      PGPASSWORD=$TOKEN PGSSLMODE=require psql
+      --host=${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws
+      --port=5432 --dbname=postgres --username=admin
