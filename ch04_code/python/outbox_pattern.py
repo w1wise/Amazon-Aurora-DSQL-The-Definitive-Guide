@@ -1,10 +1,25 @@
 #!/usr/bin/env python3
-"""Workaround: Transactional outbox pattern as a trigger replacement."""
+"""Amazon Aurora DSQL: The Definitive Guide, by Wendy L. Wise
+
+Transactional outbox pattern as a trigger replacement.
+
+The order and its event commit atomically. A worker then claims pending
+events with SELECT ... FOR UPDATE, so two workers that grab the same events
+collide on those rows: one commits, the other gets an OCC conflict (40001)
+and retries with a fresh snapshot. In production you can also stream the
+outbox table with DSQL change data capture (CDC) instead of polling it.
+"""
 import argparse
 import json
+import random
+import time
 import uuid
-from datetime import datetime
+
+import psycopg2
+
 from dsql_helper import connect
+
+MAX_ATTEMPTS = 5
 
 
 def create_order_with_event(conn, customer_id: str, total: float) -> str:
@@ -33,36 +48,51 @@ def create_order_with_event(conn, customer_id: str, total: float) -> str:
     return order_id
 
 
+def claim_batch(conn, batch_size: int = 10) -> list:
+    """Claim pending events and mark them processed in one transaction.
+
+    FOR UPDATE puts the claimed rows in the commit-time conflict check, so
+    only one worker can claim a given event. Retries OCC conflicts.
+    """
+    for attempt in range(MAX_ATTEMPTS):
+        cur = conn.cursor()
+        conn.autocommit = False
+        try:
+            cur.execute("""
+                SELECT id, event_type, payload
+                FROM ch4_outbox.outbox
+                WHERE processed_at IS NULL
+                ORDER BY created_at
+                LIMIT %s
+                FOR UPDATE;
+            """, (batch_size,))
+            events = cur.fetchall()
+            for event in events:
+                cur.execute(
+                    "UPDATE ch4_outbox.outbox SET processed_at = now() WHERE id = %s;",
+                    (str(event['id']),),
+                )
+            conn.commit()
+            return events
+        except psycopg2.errors.SerializationFailure:
+            conn.rollback()
+            print(f"  OCC conflict claiming events, retry {attempt + 1}")
+            time.sleep(random.uniform(0, 0.02 * 2 ** attempt))
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.autocommit = True
+    raise RuntimeError("could not claim outbox events")
+
+
 def process_outbox(conn, batch_size: int = 10) -> int:
     """Process pending outbox events (simulates a Lambda or worker)."""
-    cur = conn.cursor()
-    conn.autocommit = False
-    try:
-        # Fetch unprocessed events
-        cur.execute("""
-            SELECT id, event_type, payload, created_at
-            FROM ch4_outbox.outbox
-            WHERE processed_at IS NULL
-            ORDER BY created_at
-            LIMIT %s;
-        """, (batch_size,))
-        events = cur.fetchall()
-
-        for event in events:
-            # Simulate processing (send email, publish to EventBridge, etc.)
-            print(f"  Processing: {event['event_type']} - {event['payload']}")
-
-            # Mark as processed
-            cur.execute(
-                "UPDATE ch4_outbox.outbox SET processed_at = now() WHERE id = %s;",
-                (str(event['id']),),
-            )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.autocommit = True
+    events = claim_batch(conn, batch_size)
+    # Side effects run AFTER the claim commits, outside the transaction, so a
+    # retry can never send the same email twice.
+    for event in events:
+        print(f"  Processing: {event['event_type']} - {event['payload']}")
     return len(events)
 
 

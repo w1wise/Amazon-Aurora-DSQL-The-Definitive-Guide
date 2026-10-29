@@ -59,9 +59,12 @@ def main():
     print(f"Granting permissions on schema '{args.schema_name}' to '{args.role_name}'...")
     cur.execute(f"GRANT USAGE ON SCHEMA {args.schema_name} TO {args.role_name};")
 
-    # Create tables FIRST, then grant on them
-    # (GRANT ON ALL TABLES only covers tables that exist at grant time,
-    #  and DSQL does not support ALTER DEFAULT PRIVILEGES)
+    # Grant on future tables automatically. Run this before creating tables.
+    cur.execute(
+        f"ALTER DEFAULT PRIVILEGES IN SCHEMA {args.schema_name} "
+        f"GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {args.role_name};"
+    )
+
     print(f"Creating test table '{args.schema_name}.items'...")
     cur.execute(f"""
         CREATE TABLE IF NOT EXISTS {args.schema_name}.items (
@@ -71,7 +74,7 @@ def main():
         );
     """)
 
-    # Now grant on all existing tables
+    # Cover tables that already existed before the default privileges were set
     cur.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {args.schema_name} TO {args.role_name};")
 
     # Map IAM role

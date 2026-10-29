@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: '2010-09-09'
-Description: Chapter 2 - Multi-region DSQL cluster (deploy in FIRST region, e.g. us-east-1)
+Description: Chapter 2 - One half of a multi-region DSQL cluster (deploy once in each region, then update each with the other's ARN)
 
 Parameters:
   WitnessRegion:
@@ -34,8 +34,8 @@ Outputs:
   ClusterId:
     Value: !GetAtt DSQLCluster.Identifier
   ClusterArn:
-    Value: !GetAtt DSQLCluster.Arn
+    Value: !GetAtt DSQLCluster.ResourceArn
     Export:
       Name: !Sub '${AWS::StackName}-ClusterArn'
   ClusterEndpoint:
-    Value: !Sub '${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws'
+    Value: !GetAtt DSQLCluster.Endpoint

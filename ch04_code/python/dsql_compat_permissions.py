@@ -38,7 +38,7 @@ def run_tests(cur, conn, tests, expected_pass):
         else:
             if not success:
                 passed += 1
-                print(f"  ✓ REJECTED   {name}")
+                print(f"  ✓ REJECTED   {name:<45} -> {str(msg)[:70]}")
             else:
                 failed += 1
                 print(f"  ! ACCEPTED   {name}")
@@ -65,7 +65,9 @@ def main():
     # Setup - clean slate
     cur.execute("DROP SCHEMA IF EXISTS ch4_perms CASCADE;")
     cur.execute("DROP SCHEMA IF EXISTS ch4_perms_extra CASCADE;")
-    for role in ['ch4_test_role', 'ch4_test_user', 'ch4_group', 'ch4_grantee', 'ch4_rolecreator']:
+    cur.execute("DROP SCHEMA IF EXISTS ch4_auth_schema CASCADE;")
+    cur.execute("DROP SCHEMA IF EXISTS ch4_nested CASCADE;")
+    for role in ['ch4_test_role', 'ch4_test_user', 'ch4_group', 'ch4_grantee', 'ch4_rolecreator', 'ch4_schema_owner']:
         try:
             cur.execute(f"DROP ROLE IF EXISTS {role};")
         except Exception:
@@ -116,6 +118,21 @@ def main():
             ALTER SCHEMA ch4_perms_renamed OWNER TO CURRENT_USER;"""),
         ("DROP SCHEMA CASCADE", """
             DROP SCHEMA ch4_perms_renamed CASCADE;"""),
+        # PostgreSQL requires the creator to be a member of the owning role
+        ("CREATE SCHEMA AUTHORIZATION (setup: role)", """
+            CREATE ROLE ch4_schema_owner;"""),
+        ("CREATE SCHEMA AUTHORIZATION (setup: membership)", """
+            GRANT ch4_schema_owner TO CURRENT_USER;"""),
+        ("CREATE SCHEMA AUTHORIZATION", """
+            CREATE SCHEMA ch4_auth_schema AUTHORIZATION ch4_schema_owner;"""),
+        ("CREATE SCHEMA AUTHORIZATION (cleanup)", """
+            DROP SCHEMA ch4_auth_schema;"""),
+        ("CREATE SCHEMA with nested CREATE SEQUENCE and GRANT", """
+            CREATE SCHEMA ch4_nested
+                CREATE SEQUENCE nested_seq CACHE 1
+                GRANT USAGE ON SCHEMA ch4_nested TO ch4_schema_owner;"""),
+        ("CREATE SCHEMA nested (cleanup)", """
+            DROP SCHEMA ch4_nested CASCADE;"""),
     ]
 
     p, f = run_tests(cur, conn, supported_schema, expected_pass=True)
@@ -384,8 +401,6 @@ def main():
             CREATE DATABASE ch4_testdb;"""),
         ("CREATE TABLESPACE", """
             CREATE TABLESPACE ch4_space LOCATION '/tmp/ch4';"""),
-        ("CREATE SCHEMA AUTHORIZATION", """
-            CREATE SCHEMA ch4_auth_schema AUTHORIZATION ch4_test_role;"""),
         ("GRANT ON DATABASE", """
             GRANT CONNECT ON DATABASE postgres TO ch4_test_role;"""),
         ("GRANT TRUNCATE ON TABLE", """
@@ -456,7 +471,11 @@ def main():
             conn.rollback()
             time.sleep(1)
 
-    for role in ['ch4_test_user', 'ch4_grantee', 'ch4_rolecreator', 'ch4_test_role', 'ch4_group']:
+    try:
+        cur.execute("REVOKE ch4_schema_owner FROM CURRENT_USER;")
+    except Exception:
+        conn.rollback()
+    for role in ['ch4_test_user', 'ch4_grantee', 'ch4_rolecreator', 'ch4_test_role', 'ch4_group', 'ch4_schema_owner']:
         try:
             cur.execute(f"DROP ROLE IF EXISTS {role};")
         except Exception:

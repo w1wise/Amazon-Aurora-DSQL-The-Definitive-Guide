@@ -4,48 +4,36 @@
 Comprehensive test of DSQL transaction behavior vs PostgreSQL.
 Run periodically to detect when new transaction features are added.
 Based on: https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-postgresql-compatibility-supported-sql-features.html
+
+The connection stays in autocommit mode and every test issues its own
+BEGIN/COMMIT. If psycopg2 opened the transaction for us, statements like
+BEGIN ISOLATION LEVEL ... would never reach DSQL as transaction openers.
 """
 import argparse
-import time
-from dsql_helper import connect
+
+from dsql_helper import connect, drop_schema, error_message, report
+
+SCHEMA = "ch4_txn"
+ROW1 = "a0000000-0000-0000-0000-000000000001"
+ROW2 = "a0000000-0000-0000-0000-000000000002"
 
 
-def test_in_txn(cur, conn, name, statements, should_pass):
-    """Run statements inside a transaction, commit, and report result."""
-    conn.autocommit = False
+def run_txn(cur, conn, statements):
+    """Run statements in order and return (success, message).
+
+    Each test supplies its own BEGIN and COMMIT. On error, roll back any
+    open transaction so the next test starts clean.
+    """
     try:
         for sql in statements:
             cur.execute(sql)
-        conn.commit()
-        conn.autocommit = True
-        if should_pass:
-            print(f"  ✓ PASS       {name}")
-            return True
-        else:
-            print(f"  ! ACCEPTED   {name}")
-            print(f"               -> Feature may have been added!")
-            return False
-    except Exception as e:
-        conn.rollback()
-        conn.autocommit = True
-        msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
-        if not should_pass:
-            print(f"  ✓ REJECTED   {name}")
-            return True
-        else:
-            print(f"  ✗ FAIL       {name}")
-            print(f"               -> {msg[:80]}")
-            return False
-
-
-def test_sql(cur, conn, sql):
-    """Execute SQL in autocommit mode, return (success, message)."""
-    try:
-        cur.execute(sql)
         return True, "accepted"
     except Exception as e:
-        conn.rollback()
-        msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
+        msg = error_message(e)
+        try:
+            cur.execute("ROLLBACK;")
+        except Exception:
+            conn.rollback()
         return False, msg
 
 
@@ -62,361 +50,199 @@ def main():
     # Print version info for tracking compatibility over time
     cur.execute("SELECT version();")
     print(f"DSQL Version: {cur.fetchone()['version']}")
-    print(f"Test baseline: PostgreSQL 16")
+    print("Test baseline: PostgreSQL 16")
     print()
 
     # Setup
-    cur.execute("DROP SCHEMA IF EXISTS ch4_txn CASCADE;")
-    cur.execute("CREATE SCHEMA ch4_txn;")
-    cur.execute("SET search_path TO ch4_txn;")
+    cur.execute(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE;")
+    cur.execute(f"CREATE SCHEMA {SCHEMA};")
+    cur.execute(f"SET search_path TO {SCHEMA};")
     cur.execute("""CREATE TABLE ch4_txn.test_table (
         id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
         val text,
         num integer DEFAULT 0
     );""")
-    cur.execute("INSERT INTO ch4_txn.test_table (id, val, num) VALUES ('a0000000-0000-0000-0000-000000000001', 'row1', 1);")
-    cur.execute("INSERT INTO ch4_txn.test_table (id, val, num) VALUES ('a0000000-0000-0000-0000-000000000002', 'row2', 2);")
+    cur.execute(f"INSERT INTO ch4_txn.test_table (id, val, num) VALUES ('{ROW1}', 'row1', 1);")
+    cur.execute(f"INSERT INTO ch4_txn.test_table (id, val, num) VALUES ('{ROW2}', 'row2', 2);")
 
     total_pass = 0
     total_fail = 0
 
-    # =========================================================================
-    print("=" * 60)
-    print("TRANSACTION BASICS — SUPPORTED (expected to succeed)")
-    print("=" * 60)
-    # =========================================================================
-
-    supported_basics = [
-        ("BEGIN / COMMIT (DML only)", [
-            "UPDATE ch4_txn.test_table SET val = 'updated' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-        ]),
-        ("BEGIN / multiple DML / COMMIT", [
-            "UPDATE ch4_txn.test_table SET val = 'multi1' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-            "UPDATE ch4_txn.test_table SET val = 'multi2' WHERE id = 'a0000000-0000-0000-0000-000000000002'",
-        ]),
-        ("INSERT + UPDATE in same txn", [
-            "INSERT INTO ch4_txn.test_table (val, num) VALUES ('new_row', 99)",
-            "UPDATE ch4_txn.test_table SET num = 100 WHERE val = 'new_row'",
-        ]),
-        ("INSERT + DELETE in same txn", [
-            "INSERT INTO ch4_txn.test_table (val, num) VALUES ('to_delete', 0)",
-            "DELETE FROM ch4_txn.test_table WHERE val = 'to_delete'",
-        ]),
-        ("SELECT + UPDATE in same txn", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-            "UPDATE ch4_txn.test_table SET val = 'read_then_write' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-        ]),
-        ("FOR UPDATE with PK equality", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR UPDATE",
-            "UPDATE ch4_txn.test_table SET val = 'locked_update' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-        ]),
-        ("FOR UPDATE SKIP LOCKED (PK equality)", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR UPDATE SKIP LOCKED",
-        ]),
-        ("FOR UPDATE NOWAIT (PK equality)", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR UPDATE NOWAIT",
-        ]),
-    ]
-
-    for name, stmts in supported_basics:
-        if test_in_txn(cur, conn, name, stmts, should_pass=True):
-            total_pass += 1
-        else:
-            total_fail += 1
-
-    # =========================================================================
-    print()
-    print("=" * 60)
-    print("TRANSACTION CONTROL — SUPPORTED (expected to succeed)")
-    print("=" * 60)
-    # =========================================================================
-
-    supported_control = [
-        ("BEGIN TRANSACTION", [
-            "BEGIN TRANSACTION",
-            "SELECT 1",
-        ]),
-        ("START TRANSACTION", [
-            "START TRANSACTION",
-            "SELECT 1",
-        ]),
-        ("BEGIN with ISOLATION LEVEL REPEATABLE READ", [
-            "BEGIN ISOLATION LEVEL REPEATABLE READ",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-        ("BEGIN READ ONLY", [
-            "BEGIN READ ONLY",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-        ("BEGIN READ WRITE", [
-            "BEGIN READ WRITE",
-            "UPDATE ch4_txn.test_table SET val = 'rw' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-        ]),
-        ("COMMIT AND NO CHAIN", [
-            "UPDATE ch4_txn.test_table SET val = 'chain' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-        ]),
-        ("ROLLBACK", [
-            "INSERT INTO ch4_txn.test_table (val) VALUES ('will_rollback')",
-        ]),
-    ]
-
-    for name, stmts in supported_control:
-        # For ROLLBACK test, we rollback instead of commit
-        if name == "ROLLBACK":
-            conn.autocommit = False
-            try:
-                for sql in stmts:
-                    cur.execute(sql)
-                conn.rollback()
-                conn.autocommit = True
-                print(f"  ✓ PASS       {name}")
-                total_pass += 1
-            except Exception as e:
-                conn.rollback()
-                conn.autocommit = True
-                msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
-                print(f"  ✗ FAIL       {name}")
-                print(f"               -> {msg[:80]}")
-                total_fail += 1
-        else:
-            if test_in_txn(cur, conn, name, stmts, should_pass=True):
+    def run(tests, expected_pass):
+        nonlocal total_pass, total_fail
+        for name, stmts in tests:
+            success, msg = run_txn(cur, conn, stmts)
+            if report(name, success, msg, expected_pass):
                 total_pass += 1
             else:
                 total_fail += 1
 
-    # =========================================================================
-    print()
-    print("=" * 60)
-    print("DSQL-SPECIFIC CONSTRAINTS — UNSUPPORTED (expected to fail)")
-    print("=" * 60)
-    # =========================================================================
+    def section(title):
+        print()
+        print("=" * 60)
+        print(title)
+        print("=" * 60)
 
-    # DDL + DML in same transaction
-    unsupported_txn = [
+    upd1 = f"UPDATE ch4_txn.test_table SET val = 'x' WHERE id = '{ROW1}'"
+    sel1 = f"SELECT * FROM ch4_txn.test_table WHERE id = '{ROW1}'"
+
+    # =========================================================================
+    section("TRANSACTION BASICS — SUPPORTED (expected to succeed)")
+    # =========================================================================
+    run([
+        ("BEGIN / COMMIT (DML only)", ["BEGIN", upd1, "COMMIT"]),
+        ("BEGIN / multiple DML / COMMIT", [
+            "BEGIN", upd1,
+            f"UPDATE ch4_txn.test_table SET val = 'multi2' WHERE id = '{ROW2}'",
+            "COMMIT"]),
+        ("INSERT + UPDATE in same txn", [
+            "BEGIN",
+            "INSERT INTO ch4_txn.test_table (val, num) VALUES ('new_row', 99)",
+            "UPDATE ch4_txn.test_table SET num = 100 WHERE val = 'new_row'",
+            "COMMIT"]),
+        ("INSERT + DELETE in same txn", [
+            "BEGIN",
+            "INSERT INTO ch4_txn.test_table (val, num) VALUES ('to_delete', 0)",
+            "DELETE FROM ch4_txn.test_table WHERE val = 'to_delete'",
+            "COMMIT"]),
+        ("SELECT + UPDATE in same txn", ["BEGIN", sel1, upd1, "COMMIT"]),
+        ("FOR UPDATE (equality)", ["BEGIN", sel1 + " FOR UPDATE", upd1, "COMMIT"]),
+        ("FOR UPDATE (range scan)", [
+            "BEGIN", "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE", "COMMIT"]),
+        ("FOR UPDATE (multi-table)", [
+            "BEGIN",
+            "SELECT t.* FROM ch4_txn.test_table t JOIN ch4_txn.test_table t2 ON true FOR UPDATE",
+            "COMMIT"]),
+        ("FOR UPDATE SKIP LOCKED", [
+            "BEGIN", "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE SKIP LOCKED", "COMMIT"]),
+        ("FOR UPDATE NOWAIT", [
+            "BEGIN", "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE NOWAIT", "COMMIT"]),
+        ("FOR KEY SHARE", ["BEGIN", sel1 + " FOR KEY SHARE", "COMMIT"]),
+        ("SET CONSTRAINTS ALL DEFERRED", ["BEGIN", "SET CONSTRAINTS ALL DEFERRED", "COMMIT"]),
+        ("SET CONSTRAINTS ALL IMMEDIATE", ["BEGIN", "SET CONSTRAINTS ALL IMMEDIATE", "COMMIT"]),
+    ], expected_pass=True)
+
+    # =========================================================================
+    section("TRANSACTION CONTROL — SUPPORTED (expected to succeed)")
+    # =========================================================================
+    run([
+        ("BEGIN TRANSACTION", ["BEGIN TRANSACTION", "SELECT 1", "COMMIT"]),
+        ("START TRANSACTION", ["START TRANSACTION", "SELECT 1", "COMMIT"]),
+        ("BEGIN ISOLATION LEVEL REPEATABLE READ", [
+            "BEGIN ISOLATION LEVEL REPEATABLE READ", sel1, "COMMIT"]),
+        ("START TRANSACTION ISOLATION LEVEL REPEATABLE READ", [
+            "START TRANSACTION ISOLATION LEVEL REPEATABLE READ", sel1, "COMMIT"]),
+        ("BEGIN READ ONLY", ["BEGIN READ ONLY", sel1, "COMMIT"]),
+        ("BEGIN READ WRITE", ["BEGIN READ WRITE", upd1, "COMMIT"]),
+        ("COMMIT AND NO CHAIN", ["BEGIN", upd1, "COMMIT AND NO CHAIN"]),
+        ("END (alias for COMMIT)", ["BEGIN", upd1, "END"]),
+        ("ROLLBACK", [
+            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('will_rollback')", "ROLLBACK"]),
+        ("ABORT (alias for ROLLBACK)", [
+            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('will_abort')", "ABORT"]),
+        ("SET SESSION CHARACTERISTICS ... REPEATABLE READ", [
+            "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ"]),
+    ], expected_pass=True)
+
+    # Confirm the rolled-back and aborted rows really are gone
+    cur.execute("SELECT count(*) AS n FROM ch4_txn.test_table WHERE val IN ('will_rollback', 'will_abort');")
+    leftover = cur.fetchone()["n"]
+    if report("ROLLBACK/ABORT discarded writes", leftover == 0,
+              f"{leftover} rows survived", expected_pass=True):
+        total_pass += 1
+    else:
+        total_fail += 1
+
+    # =========================================================================
+    section("DSQL-SPECIFIC CONSTRAINTS — UNSUPPORTED (expected to fail)")
+    # =========================================================================
+    run([
         ("DDL + DML in same transaction", [
+            "BEGIN",
             "CREATE TABLE ch4_txn.ddl_dml_test (id int PRIMARY KEY)",
             "INSERT INTO ch4_txn.ddl_dml_test VALUES (1)",
-        ]),
+            "COMMIT"]),
         ("Multiple DDL in same transaction", [
+            "BEGIN",
             "CREATE TABLE ch4_txn.multi_ddl_1 (id int PRIMARY KEY)",
             "CREATE TABLE ch4_txn.multi_ddl_2 (id int PRIMARY KEY)",
-        ]),
+            "COMMIT"]),
         ("DDL after DML in same transaction", [
+            "BEGIN",
             "INSERT INTO ch4_txn.test_table (val) VALUES ('before_ddl')",
             "CREATE TABLE ch4_txn.after_dml (id int PRIMARY KEY)",
-        ]),
-    ]
-
-    for name, stmts in unsupported_txn:
-        if test_in_txn(cur, conn, name, stmts, should_pass=False):
-            total_pass += 1
-        else:
-            total_fail += 1
+            "COMMIT"]),
+        ("Write inside BEGIN READ ONLY", [
+            "BEGIN READ ONLY", upd1, "COMMIT"]),
+    ], expected_pass=False)
 
     # =========================================================================
-    print()
-    print("=" * 60)
-    print("ISOLATION LEVELS — UNSUPPORTED (expected to fail)")
-    print("=" * 60)
+    section("ISOLATION LEVELS — UNSUPPORTED (expected to fail)")
     # =========================================================================
-
-    unsupported_isolation = [
-        ("ISOLATION LEVEL SERIALIZABLE", [
-            "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-        ("ISOLATION LEVEL READ COMMITTED", [
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-        ("ISOLATION LEVEL READ UNCOMMITTED", [
-            "SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-    ]
-
-    for name, stmts in unsupported_isolation:
-        if test_in_txn(cur, conn, name, stmts, should_pass=False):
-            total_pass += 1
-        else:
-            total_fail += 1
+    run([
+        ("BEGIN ISOLATION LEVEL SERIALIZABLE", [
+            "BEGIN ISOLATION LEVEL SERIALIZABLE", sel1, "COMMIT"]),
+        ("BEGIN ISOLATION LEVEL READ COMMITTED", [
+            "BEGIN ISOLATION LEVEL READ COMMITTED", sel1, "COMMIT"]),
+        ("BEGIN ISOLATION LEVEL READ UNCOMMITTED", [
+            "BEGIN ISOLATION LEVEL READ UNCOMMITTED", sel1, "COMMIT"]),
+        ("SET TRANSACTION ISOLATION LEVEL (any level)", [
+            "BEGIN", "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", "COMMIT"]),
+        ("SET SESSION CHARACTERISTICS ... SERIALIZABLE", [
+            "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL SERIALIZABLE"]),
+        ("SET default_transaction_isolation", [
+            "SET default_transaction_isolation = 'serializable'"]),
+    ], expected_pass=False)
 
     # =========================================================================
-    print()
-    print("=" * 60)
-    print("TRANSACTION FEATURES — UNSUPPORTED (expected to fail)")
-    print("=" * 60)
+    section("TRANSACTION FEATURES — UNSUPPORTED (expected to fail)")
     # =========================================================================
-
-    unsupported_features = [
+    run([
         ("SAVEPOINT", [
-            "INSERT INTO ch4_txn.test_table (val) VALUES ('before_sp')",
-            "SAVEPOINT sp1",
-        ]),
+            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('before_sp')", "SAVEPOINT sp1"]),
         ("ROLLBACK TO SAVEPOINT", [
-            "SAVEPOINT sp1",
-            "INSERT INTO ch4_txn.test_table (val) VALUES ('in_sp')",
-            "ROLLBACK TO SAVEPOINT sp1",
-        ]),
-        ("RELEASE SAVEPOINT", [
-            "SAVEPOINT sp1",
-            "RELEASE SAVEPOINT sp1",
-        ]),
-        ("SET CONSTRAINTS DEFERRED", [
-            "SET CONSTRAINTS ALL DEFERRED",
-        ]),
-        ("SET CONSTRAINTS IMMEDIATE", [
-            "SET CONSTRAINTS ALL IMMEDIATE",
-        ]),
-        ("DEFERRABLE transaction", [
-            "BEGIN ISOLATION LEVEL SERIALIZABLE READ ONLY DEFERRABLE",
-            "SELECT * FROM ch4_txn.test_table",
-        ]),
-        ("COMMIT AND CHAIN", [
-            "UPDATE ch4_txn.test_table SET val = 'chain' WHERE id = 'a0000000-0000-0000-0000-000000000001'",
-            "COMMIT AND CHAIN",
-        ]),
+            "BEGIN", "ROLLBACK TO SAVEPOINT sp1"]),
+        ("RELEASE SAVEPOINT", ["BEGIN", "RELEASE SAVEPOINT sp1"]),
+        ("COMMIT AND CHAIN", ["BEGIN", upd1, "COMMIT AND CHAIN"]),
         ("ROLLBACK AND CHAIN", [
-            "INSERT INTO ch4_txn.test_table (val) VALUES ('chain_rb')",
-            "ROLLBACK AND CHAIN",
-        ]),
-        ("SET TRANSACTION mid-transaction", [
-            "SELECT * FROM ch4_txn.test_table",
-            "SET TRANSACTION READ ONLY",
-        ]),
+            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('chain_rb')", "ROLLBACK AND CHAIN"]),
+        ("SET TRANSACTION READ ONLY", ["BEGIN", sel1, "SET TRANSACTION READ ONLY"]),
         ("PREPARE TRANSACTION (2PC)", [
-            "INSERT INTO ch4_txn.test_table (val) VALUES ('2pc_test')",
-            "PREPARE TRANSACTION 'txn_id_123'",
-        ]),
-        ("FOR UPDATE with range scan", [
-            "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE",
-        ]),
-        ("FOR UPDATE with multi-table", [
-            "SELECT t.* FROM ch4_txn.test_table t JOIN ch4_txn.test_table t2 ON true FOR UPDATE",
-        ]),
-        ("FOR SHARE", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR SHARE",
-        ]),
-        ("FOR NO KEY UPDATE", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR NO KEY UPDATE",
-        ]),
-        ("FOR KEY SHARE", [
-            "SELECT * FROM ch4_txn.test_table WHERE id = 'a0000000-0000-0000-0000-000000000001' FOR KEY SHARE",
-        ]),
-        ("FOR UPDATE SKIP LOCKED (range)", [
-            "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE SKIP LOCKED",
-        ]),
-        ("FOR UPDATE NOWAIT (range)", [
-            "SELECT * FROM ch4_txn.test_table WHERE num > 0 FOR UPDATE NOWAIT",
-        ]),
-        ("Advisory lock in transaction", [
-            "SELECT pg_advisory_lock(42)",
-        ]),
-        ("Advisory xact lock", [
-            "SELECT pg_advisory_xact_lock(42)",
-        ]),
-        ("LOCK TABLE in transaction", [
-            "LOCK TABLE ch4_txn.test_table IN EXCLUSIVE MODE",
-        ]),
-        ("LOCK TABLE SHARE MODE", [
-            "LOCK TABLE ch4_txn.test_table IN SHARE MODE",
-        ]),
-        ("LOCK TABLE ROW EXCLUSIVE", [
-            "LOCK TABLE ch4_txn.test_table IN ROW EXCLUSIVE MODE",
-        ]),
-        ("LOCK TABLE ACCESS SHARE", [
-            "LOCK TABLE ch4_txn.test_table IN ACCESS SHARE MODE",
-        ]),
-        ("LOCK TABLE SHARE ROW EXCLUSIVE", [
-            "LOCK TABLE ch4_txn.test_table IN SHARE ROW EXCLUSIVE MODE",
-        ]),
-        ("LOCK TABLE ACCESS EXCLUSIVE", [
-            "LOCK TABLE ch4_txn.test_table IN ACCESS EXCLUSIVE MODE",
-        ]),
-    ]
-
-    for name, stmts in unsupported_features:
-        if test_in_txn(cur, conn, name, stmts, should_pass=False):
-            total_pass += 1
-        else:
-            total_fail += 1
+            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('2pc_test')",
+            "PREPARE TRANSACTION 'txn_id_123'"]),
+        ("FOR SHARE", ["BEGIN", sel1 + " FOR SHARE"]),
+        ("FOR NO KEY UPDATE", ["BEGIN", sel1 + " FOR NO KEY UPDATE"]),
+        ("Advisory lock in transaction", ["BEGIN", "SELECT pg_advisory_lock(42)"]),
+        ("Advisory xact lock", ["BEGIN", "SELECT pg_advisory_xact_lock(42)"]),
+        ("LOCK TABLE EXCLUSIVE", ["BEGIN", "LOCK TABLE ch4_txn.test_table IN EXCLUSIVE MODE"]),
+        ("LOCK TABLE SHARE", ["BEGIN", "LOCK TABLE ch4_txn.test_table IN SHARE MODE"]),
+        ("LOCK TABLE ROW EXCLUSIVE", ["BEGIN", "LOCK TABLE ch4_txn.test_table IN ROW EXCLUSIVE MODE"]),
+        ("LOCK TABLE ACCESS SHARE", ["BEGIN", "LOCK TABLE ch4_txn.test_table IN ACCESS SHARE MODE"]),
+        ("LOCK TABLE ACCESS EXCLUSIVE", ["BEGIN", "LOCK TABLE ch4_txn.test_table IN ACCESS EXCLUSIVE MODE"]),
+    ], expected_pass=False)
 
     # =========================================================================
-    print()
-    print("=" * 60)
-    print("AUTOCOMMIT BEHAVIOR TESTS")
-    print("=" * 60)
+    section("AUTOCOMMIT BEHAVIOR")
     # =========================================================================
-
-    # DDL in autocommit should work (single DDL = single transaction)
-    print("\n  Single DDL in autocommit (implicit transaction):")
-    conn.autocommit = True
-    cur.execute("SET search_path TO ch4_txn;")
-    success, msg = test_sql(cur, conn, "CREATE TABLE ch4_txn.autocommit_ddl (id uuid PRIMARY KEY);")
-    if success:
-        print(f"  ✓ PASS       Single DDL autocommit")
-        total_pass += 1
-    else:
-        print(f"  ✗ FAIL       Single DDL autocommit -> {msg[:60]}")
-        total_fail += 1
-
-    # Verify it persisted
-    success, msg = test_sql(cur, conn, "SELECT * FROM ch4_txn.autocommit_ddl;")
-    if success:
-        print(f"  ✓ PASS       DDL persisted after autocommit")
-        total_pass += 1
-    else:
-        print(f"  ✗ FAIL       DDL not persisted -> {msg[:60]}")
-        total_fail += 1
+    run([
+        ("Single DDL in autocommit", ["CREATE TABLE ch4_txn.autocommit_ddl (id uuid PRIMARY KEY)"]),
+        ("DDL persisted after autocommit", ["SELECT * FROM ch4_txn.autocommit_ddl"]),
+    ], expected_pass=True)
 
     # =========================================================================
-    print()
-    print("=" * 60)
-    print("TRANSACTION TIMEOUT / SIZE LIMITS")
-    print("=" * 60)
+    section("TRANSACTION SIZE LIMITS (3,000 rows per transaction)")
     # =========================================================================
+    def bulk(n):
+        values = ",".join(f"('bulk', {i})" for i in range(n))
+        return ["BEGIN", f"INSERT INTO ch4_txn.test_table (val, num) VALUES {values}", "COMMIT"]
 
-    # Test long-running transaction awareness
-    print("\n  Note: DSQL has a transaction timeout (default varies).")
-    print("  Testing transaction with many operations:")
-    conn.autocommit = False
-    try:
-        for i in range(100):
-            cur.execute(f"INSERT INTO ch4_txn.test_table (val, num) VALUES ('batch_{i}', {i});")
-        conn.commit()
-        conn.autocommit = True
-        print(f"  ✓ PASS       100 inserts in single transaction")
-        total_pass += 1
-    except Exception as e:
-        conn.rollback()
-        conn.autocommit = True
-        msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
-        print(f"  ✗ FAIL       100 inserts failed -> {msg[:60]}")
-        total_fail += 1
-
-    # Larger batch
-    conn.autocommit = False
-    try:
-        for i in range(1000):
-            cur.execute(f"INSERT INTO ch4_txn.test_table (val, num) VALUES ('big_{i}', {i});")
-        conn.commit()
-        conn.autocommit = True
-        print(f"  ✓ PASS       1000 inserts in single transaction")
-        total_pass += 1
-    except Exception as e:
-        conn.rollback()
-        conn.autocommit = True
-        msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
-        print(f"  ✗ FAIL       1000 inserts failed -> {msg[:60]}")
-        total_fail += 1
+    run([("1,000 rows in one transaction", bulk(1000)),
+         ("3,000 rows in one transaction", bulk(3000))], expected_pass=True)
+    run([("3,001 rows in one transaction", bulk(3001))], expected_pass=False)
 
     # =========================================================================
-    # SUMMARY
+    section("SUMMARY")
     # =========================================================================
-    print()
-    print("=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
     total = total_pass + total_fail
     print(f"  Total tests:  {total}")
     print(f"  As expected:  {total_pass}")
@@ -427,19 +253,8 @@ def main():
     else:
         print("\n  ✓ All features behaving as expected")
 
-    # Cleanup
     print()
-    conn.autocommit = True
-    cur.execute("SET search_path TO ch4_txn;")
-    for attempt in range(3):
-        try:
-            cur.execute("DROP SCHEMA IF EXISTS ch4_txn CASCADE;")
-            print("Cleanup complete.")
-            break
-        except Exception:
-            conn.rollback()
-            time.sleep(1)
-
+    drop_schema(cur, conn, SCHEMA)
     cur.close()
     conn.close()
 

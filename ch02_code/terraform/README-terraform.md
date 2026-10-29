@@ -46,7 +46,7 @@ cd terraform-multi-region
 terraform init && terraform apply
 ```
 
-Creates two clusters (us-east-1 + us-east-2), a witness in us-west-2, and handles peering automatically. Outputs both endpoints and a `verify_multi_region.py` command.
+Creates two clusters (us-east-1 + us-east-2), a witness in us-west-2, and peers them with two `aws_dsql_cluster_peering` resources (AWS provider 6.x), so one `terraform apply` does everything. Outputs both endpoints and a `verify_multi_region.py` command.
 
 ## 3. IAM Roles (Least Privilege)
 
@@ -71,7 +71,7 @@ cd terraform-privatelink
 terraform init && terraform apply
 ```
 
-Creates a VPC, private subnets, a DSQL cluster, and a VPC interface endpoint. Applications in the VPC connect using the same cluster endpoint — traffic routes through PrivateLink automatically.
+Creates a VPC, private subnets, a DSQL cluster, a VPC interface endpoint for connections, and a resource-based policy (`aws_dsql_cluster_policy`, AWS provider 6.61+) that denies connections from outside the VPC. Applications in the VPC connect to the `privatelink_endpoint` output, which has the form `<cluster-id>.<service-identifier>.<region>.on.aws`, not the public endpoint. After you apply it, you can't connect from outside the VPC.
 
 
 ```bash

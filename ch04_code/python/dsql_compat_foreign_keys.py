@@ -1,12 +1,18 @@
 #!/usr/bin/env python3
 """Amazon Aurora DSQL: The Definitive Guide, by Wendy L. Wise
-Test: What referential integrity features does DSQL support?
+Test: Foreign key constraints in DSQL (supported since August 2026).
 
-Run periodically to detect when foreign key support is added.
-Based on: https://docs.aws.amazon.com/aurora-dsql/latest/userguide/
+Covers every FK variant, the NOT VALID + ALTER TABLE ASYNC VALIDATE path,
+enforcement, cascades against the 3,000-row transaction limit, and the
+OCC conflict you get when a parent is deleted while a child is inserted.
+Based on: https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-foreign-key-constraints.html
 """
 import argparse
-from dsql_helper import connect
+import time
+
+import psycopg2
+
+from dsql_helper import connect, drop_schema, error_message
 
 
 def test_constraint(cur, conn, name, sql, schema="ch4_fk_test"):
@@ -140,9 +146,9 @@ def main():
             parent_id uuid
         );
     """)
-    tests.append(("ALTER TABLE ADD FK", """
+    tests.append(("ALTER TABLE ADD FK ... NOT VALID", """
         ALTER TABLE fk_alter_target
-        ADD CONSTRAINT fk_added FOREIGN KEY (parent_id) REFERENCES parents(id);
+        ADD CONSTRAINT fk_added FOREIGN KEY (parent_id) REFERENCES parents(id) NOT VALID;
     """))
 
     # Test 10: ON DELETE SET DEFAULT
@@ -231,10 +237,26 @@ def main():
         ADD CONSTRAINT fk_nv FOREIGN KEY (parent_id) REFERENCES parents(id) NOT VALID;
     """))
 
-    # Test 20: VALIDATE CONSTRAINT on FK
-    tests.append(("VALIDATE CONSTRAINT (FK)", """
-        ALTER TABLE fk_notvalid_target VALIDATE CONSTRAINT fk_nv;
+    # Test 20: VALIDATE CONSTRAINT on FK (asynchronous DDL job)
+    tests.append(("ALTER TABLE ASYNC VALIDATE CONSTRAINT", """
+        ALTER TABLE ASYNC fk_notvalid_target VALIDATE CONSTRAINT fk_nv;
     """))
+
+    # Test 21: ALTER CONSTRAINT to change deferrability
+    tests.append(("ALTER CONSTRAINT ... DEFERRABLE", """
+        ALTER TABLE fk_named ALTER CONSTRAINT fk_parent DEFERRABLE INITIALLY DEFERRED;
+    """))
+
+    # These must be rejected: DSQL requires NOT VALID and ASYNC
+    must_reject = [
+        ("ALTER TABLE ADD FK (without NOT VALID)", """
+            ALTER TABLE fk_alter_target
+            ADD CONSTRAINT fk_added2 FOREIGN KEY (parent_id) REFERENCES parents(id);
+        """),
+        ("VALIDATE CONSTRAINT (without ASYNC)", """
+            ALTER TABLE fk_notvalid_target VALIDATE CONSTRAINT fk_nv;
+        """),
+    ]
 
     fk_pass = 0
     fk_fail = 0
@@ -246,7 +268,17 @@ def main():
         else:
             fk_fail += 1
             status = "✗ REJECTED"
-        print(f"  {status}  {name:<30} -> {result[:50]}")
+        print(f"  {status}  {name:<40} -> {result[:60]}")
+
+    reject_ok = 0
+    for name, sql in must_reject:
+        success, result = test_constraint(cur, conn, name, sql)
+        if success:
+            fk_fail += 1
+            print(f"  ! ACCEPTED   {name:<40} -> rule may have changed")
+        else:
+            reject_ok += 1
+            print(f"  ✓ REJECTED   {name:<40} -> {result[:60]}")
 
     # =========================================================================
     print()
@@ -296,7 +328,7 @@ def main():
     if fk_pass > 0:
         print()
         print("=" * 60)
-        print("FK ENFORCEMENT TESTS (FK creation succeeded!)")
+        print("FK ENFORCEMENT TESTS")
         print("=" * 60)
 
         # Test: insert with invalid parent
@@ -335,32 +367,58 @@ def main():
             cur.execute("SET search_path TO ch4_fk_test;")
             print(f"    ✓ Delete rejected: {e.diag.message_primary if hasattr(e, 'diag') and e.diag else e}")
 
+        # Cascades count toward the 3,000-row transaction limit
+        print("\n  Testing ON DELETE CASCADE with 3,001 children...")
+        cur.execute("INSERT INTO parents (id, name) VALUES ('b0000000-0000-0000-0000-000000000002', 'Big parent');")
+        for start in (0, 2000):
+            n = 2000 if start == 0 else 1001
+            values = ",".join("('b0000000-0000-0000-0000-000000000002')" for _ in range(n))
+            cur.execute(f"INSERT INTO fk_cascade (parent_id) VALUES {values};")
+        try:
+            cur.execute("DELETE FROM parents WHERE id = 'b0000000-0000-0000-0000-000000000002';")
+            print("    ! Cascade of 3,001 rows accepted (row limit changed?)")
+        except Exception as e:
+            conn.rollback()
+            cur.execute("SET search_path TO ch4_fk_test;")
+            print(f"    ✓ Cascade rejected: {error_message(e)}")
+
+        # Concurrent delete of the parent vs. insert of a child -> OC000
+        print("  Testing concurrent parent delete vs. child insert (two sessions)...")
+        cur.execute("INSERT INTO parents (id, name) VALUES ('c0000000-0000-0000-0000-000000000003', 'Contended');")
+        a = connect(args.cluster_id, args.region)
+        b = connect(args.cluster_id, args.region)
+        try:
+            ca, cb = a.cursor(), b.cursor()
+            ca.execute("DELETE FROM ch4_fk_test.parents WHERE id = 'c0000000-0000-0000-0000-000000000003';")
+            cb.execute("INSERT INTO ch4_fk_test.fk_inline (parent_id) VALUES ('c0000000-0000-0000-0000-000000000003');")
+            a.commit()
+            try:
+                b.commit()
+                print("    ! Child insert committed after parent delete (orphan!)")
+            except psycopg2.Error as e:
+                b.rollback()
+                print(f"    ✓ Child insert failed at commit: SQLSTATE {e.pgcode} {error_message(e)}")
+        finally:
+            a.close()
+            b.close()
+
     # =========================================================================
     print()
     print("=" * 60)
     print("SUMMARY")
     print("=" * 60)
-    print(f"  Foreign key tests:   {fk_pass} supported, {fk_fail} rejected")
-    print(f"  Other constraints:   {other_pass} as expected, {other_fail} unexpected")
+    print(f"  Foreign key variants: {fk_pass} supported, {fk_fail} unexpected")
+    print(f"  NOT VALID / ASYNC rules: {reject_ok} of {len(must_reject)} enforced")
+    print(f"  Other constraints:    {other_pass} as expected, {other_fail} unexpected")
 
-    if fk_pass > 0:
-        print(f"\n  🎉 FOREIGN KEY SUPPORT DETECTED! {fk_pass} FK variant(s) accepted.")
-        print("     Review enforcement tests above to confirm they are actually enforced.")
+    if fk_fail or other_fail:
+        print(f"\n  ⚠️  {fk_fail + other_fail} CHANGE(S) DETECTED — review results above")
     else:
-        print("\n  Foreign keys still not supported. Use application-level referential integrity.")
-        print("  See: referential_integrity.py for the workaround pattern.")
+        print("\n  ✓ All foreign key features behaving as expected")
 
-    # Cleanup (retry on OCC conflict)
     print()
-    for attempt in range(3):
-        try:
-            cur.execute("DROP SCHEMA ch4_fk_test CASCADE;")
-            print("Cleanup complete.")
-            break
-        except Exception:
-            conn.rollback()
-            import time
-            time.sleep(1)
+    time.sleep(2)  # let the async VALIDATE job finish before dropping its table
+    drop_schema(cur, conn, "ch4_fk_test")
 
     cur.close()
     conn.close()

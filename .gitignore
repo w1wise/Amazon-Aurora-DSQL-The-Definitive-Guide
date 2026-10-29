@@ -18,3 +18,7 @@ venv/
 .DS_Store
 *.swp
 *~
+
+# Node / Java build output
+node_modules/
+target/

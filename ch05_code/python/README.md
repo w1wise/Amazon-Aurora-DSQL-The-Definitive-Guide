@@ -39,21 +39,20 @@ python delete_cluster.py --cluster-id <cluster-id> --region us-east-1
 | Script | Description |
 |--------|-------------|
 | `create_cluster.py` | Create a single-region DSQL cluster for testing |
-| `ch05_schema_design.py` | Run all Chapter 5 code examples (~45 tests) |
+| `ch05_schema_design.py` | Run all Chapter 5 code examples (~77 tests) |
 | `delete_cluster.py` | Delete the test cluster when done |
 
 ## Test Coverage
 
-The test suite exercises all code examples from Chapter 5:
+The test suite exercises the code examples from Chapter 5:
 
 | Section | Tests |
 |---------|-------|
-| Primary Key Strategy | UUID PKs, composite keys, natural keys, sequential ID rejection |
-| Index Design | CREATE INDEX ASYNC, INCLUDE, multi-column, monitoring, partial/expression rejection, workarounds |
-| Referential Integrity | App-level validation, soft deletes, LEFT JOIN orphan detection, ON CONFLICT, cascade delete |
-| Schema Migrations | Batch backfill, idempotent DDL, TRUNCATE rejection, index validity check |
-| Migration Tooling | Flyway-style single-statement patterns |
-| Complete Schema | Full e-commerce table + index creation and end-to-end DML |
+| Primary Key Strategy | UUID PKs, identity columns (bigint + explicit `CACHE`), SERIAL/`uuidv7()` rejection, updating a PK value, composite and natural keys, the 8-column key limit |
+| Index Design | `CREATE INDEX ASYNC`, `sys.jobs` (`INDEX_BUILD`), `CALL sys.wait_for_job`, `IF NOT EXISTS`, and `EXPLAIN` checks that covering, partial, expression, and jsonb-field indexes are actually used; GIN, jsonb-column, and non-immutable expression rejection |
+| Referential Integrity | Native FKs via `NOT VALID` + `ALTER TABLE ASYNC VALIDATE`, app-level validation in one transaction, soft deletes with a partial index, orphan detection, bounded cascade delete |
+| Schema Migrations | Idempotent DDL, `ADD COLUMN` + separate `SET DEFAULT`, inline-constraint/`SET NOT NULL`/`ALTER TYPE`/`TRUNCATE` rejection, a 3,500-row backfill that fails in one statement and succeeds in batches |
+| Complete Schema | The full e-commerce schema from the chapter, constraint behavior (case-insensitive unique email, CHECK, FK RESTRICT and CASCADE), and the partial covering index on open orders |
 
 ## Reading the Output
 

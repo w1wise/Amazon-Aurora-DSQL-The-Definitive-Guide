@@ -8,7 +8,7 @@ Based on: https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-
 """
 import argparse
 import time
-from dsql_helper import connect
+from dsql_helper import connect, drop_schema, error_message
 
 
 def test_column_type(cur, conn, type_name, column_def, insert_val, schema="ch4_types"):
@@ -92,6 +92,8 @@ def main():
         ("bytea", "bytea", "E'\\\\xDEADBEEF'"),
         ("uuid", "uuid", "gen_random_uuid()"),
         ("json", "json", "'{\"key\": \"value\"}'"),
+        ("jsonb", "jsonb", "'{\"key\": \"value\"}'"),
+        ("numeric(1000,500)", "numeric(1000,500)", "1.5"),
         ("oid", "oid", "1"),
     ]
 
@@ -122,7 +124,6 @@ def main():
         ("boolean[]", "boolean[]", "ARRAY[true,false]"),
         ("uuid[]", "uuid[]", "ARRAY[gen_random_uuid()]"),
         ("inet", "inet", "'192.168.1.1'"),
-        ("jsonb", "jsonb", "'{\"key\": \"value\"}'"),
     ]
 
     # =========================================================================
@@ -235,12 +236,20 @@ def main():
     print(f"  numeric (no precision):  input=123456789012.123456789  stored={result}")
     print(f"  Note: defaults to numeric(18,6) — max 12 integer digits, 6 decimal")
 
-    cur.execute("CREATE TABLE numeric_wide_test (val numeric(38,10));")
-    cur.execute("INSERT INTO numeric_wide_test VALUES (1234567890123456789012345678.1234567890);")
-    cur.execute("SELECT val FROM numeric_wide_test;")
-    result = cur.fetchone()['val']
-    print(f"  numeric(38,10):          stored={result}")
-    print(f"  Note: max precision is 38")
+    try:
+        cur.execute("INSERT INTO numeric_default_test VALUES (123456789012345678.123456);")
+        print("  numeric (no precision):  19+ integer digits accepted (default changed?)")
+    except Exception as e:
+        conn.rollback()
+        print(f"  numeric (no precision):  19+ integer digits rejected -> {error_message(e)}")
+
+    cur.execute("CREATE TABLE numeric_wide_test (val numeric(1000,10));")
+    big = "9" * 990 + ".1234567890"
+    cur.execute(f"INSERT INTO numeric_wide_test VALUES ({big});")
+    cur.execute("SELECT length(val::text) AS digits FROM numeric_wide_test;")
+    result = cur.fetchone()['digits']
+    print(f"  numeric(1000,10):        stored a {result}-character value")
+    print(f"  Note: max precision is 1000 when declared explicitly")
 
     # --- Collation behavior ---
     print()
@@ -254,17 +263,38 @@ def main():
     print(f"  Sorted: {results}")
     print(f"  Note: C collation sorts uppercase before lowercase (A < Z < a < z)")
 
+    # --- Index support by type ---
+    print()
+    print("=" * 60)
+    print("INDEX SUPPORT BY TYPE")
+    print("=" * 60)
+    cur.execute("""CREATE TABLE idx_types (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+        n numeric(10,2), j jsonb, js json, b bytea, iv interval, tz timetz);""")
+    for col, expect in [("n", True), ("j", False), ("js", False), ("b", False), ("iv", False), ("tz", False)]:
+        try:
+            cur.execute(f"CREATE INDEX ASYNC idx_types_{col} ON idx_types ({col});")
+            ok, msg = True, "indexable"
+        except Exception as e:
+            conn.rollback()
+            ok, msg = False, error_message(e)
+        status = "✓ PASS" if ok == expect else "! UNEXPECTED"
+        if ok != expect:
+            supported_fail += 1
+        print(f"  {status}  index on {col:<4} -> {msg[:70]}")
+
     # --- JSON operator support ---
     print()
     print("=" * 60)
     print("JSON OPERATOR SUPPORT")
     print("=" * 60)
-    cur.execute("CREATE TABLE json_ops_test (id uuid DEFAULT gen_random_uuid() PRIMARY KEY, data json);")
+    cur.execute("CREATE TABLE json_ops_test (id uuid DEFAULT gen_random_uuid() PRIMARY KEY, data jsonb);")
     cur.execute("""INSERT INTO json_ops_test (data) VALUES ('{"name": "alice", "prefs": {"theme": "dark"}}');""")
     cur.execute("SELECT data->>'name' AS name, data->'prefs'->>'theme' AS theme FROM json_ops_test;")
     row = cur.fetchone()
     print(f"  ->> operator:  name={row['name']}")
     print(f"  -> then ->>:   theme={row['theme']}")
+    cur.execute("""SELECT data @> '{"name": "alice"}' AS contains FROM json_ops_test;""")
+    print(f"  @> (jsonb):    {cur.fetchone()['contains']}")
 
     # --- Summary ---
     print()
@@ -282,16 +312,8 @@ def main():
     else:
         print("\n  ✓ All types behaving as expected")
 
-    # Cleanup
     print()
-    for attempt in range(3):
-        try:
-            cur.execute("DROP SCHEMA ch4_types CASCADE;")
-            print("Cleanup complete.")
-            break
-        except Exception:
-            conn.rollback()
-            time.sleep(1)
+    drop_schema(cur, conn, "ch4_types")
 
     cur.close()
     conn.close()

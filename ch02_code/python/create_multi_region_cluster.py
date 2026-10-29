@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--witness-region", default="us-west-2")
     args = parser.parse_args()
 
+    started = time.monotonic()
     client1 = boto3.client("dsql", region_name=args.region_1)
     client2 = boto3.client("dsql", region_name=args.region_2)
 
@@ -69,10 +70,10 @@ def main():
     wait_for_status(client1, id1, "Cluster 1")
     wait_for_status(client2, id2, "Cluster 2")
 
-    ep1 = f"{id1}.dsql.{args.region_1}.on.aws"
-    ep2 = f"{id2}.dsql.{args.region_2}.on.aws"
+    ep1 = resp1.get("endpoint") or f"{id1}.dsql.{args.region_1}.on.aws"
+    ep2 = resp2.get("endpoint") or f"{id2}.dsql.{args.region_2}.on.aws"
 
-    print(f"\nMulti-region cluster is ready!")
+    print(f"\nMulti-region cluster is ready after {time.monotonic() - started:.0f} seconds!")
     print(f"  Cluster 1: {ep1}")
     print(f"  Cluster 2: {ep2}")
     print(f"  Witness:   {args.witness_region}")

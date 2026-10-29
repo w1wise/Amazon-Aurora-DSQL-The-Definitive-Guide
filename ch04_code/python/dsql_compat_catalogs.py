@@ -39,7 +39,7 @@ def run_tests(cur, conn, tests, expected_pass):
         else:
             if not success:
                 passed += 1
-                print(f"  ✓ REJECTED   {name}")
+                print(f"  ✓ REJECTED   {name:<45} -> {str(result)[:70]}")
             else:
                 failed += 1
                 print(f"  ! ACCEPTED   {name:<45} ({result} rows)")

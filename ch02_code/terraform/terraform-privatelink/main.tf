@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 6.61"   # aws_dsql_cluster_policy
     }
   }
 }
@@ -58,7 +58,7 @@ resource "aws_security_group" "dsql_endpoint" {
   vpc_id      = aws_vpc.main.id
 
   ingress {
-    description = "PostgreSQL from VPC"
+    description = "PostgreSQL from inside the VPC"
     from_port   = 5432
     to_port     = 5432
     protocol    = "tcp"
@@ -81,15 +81,48 @@ resource "aws_vpc_endpoint" "dsql" {
   tags = { Name = "dsql-book-vpce", ManagedBy = "terraform" }
 }
 
-output "cluster_endpoint" {
-  value       = "${aws_dsql_cluster.main.identifier}.dsql.${var.region}.on.aws"
-  description = "Same endpoint works whether connecting via public internet or PrivateLink"
+# --- Resource-based policy: only allow connections that come through this VPC ---
+# A VPC endpoint doesn't turn off the public endpoint. This policy does: any
+# connection attempt that doesn't arrive through the VPC is denied. You won't be
+# able to connect from your laptop after you apply it.
+
+resource "aws_dsql_cluster_policy" "vpc_only" {
+  identifier = aws_dsql_cluster.main.identifier
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid       = "DenyConnectionsFromOutsideVPC"
+      Effect    = "Deny"
+      Principal = { AWS = "*" }
+      Action    = ["dsql:DbConnect", "dsql:DbConnectAdmin"]
+      Resource  = "*"
+      Condition = {
+        StringNotEquals = { "aws:SourceVpc" = aws_vpc.main.id }
+      }
+    }]
+  })
+}
+
+locals {
+  # The service name looks like com.amazonaws.us-east-1.dsql-fnh4. The last
+  # part, dsql-fnh4, is cluster-specific and is part of the PrivateLink hostname.
+  service_identifier = element(split(".", aws_dsql_cluster.main.vpc_endpoint_service_name), 3)
+}
+
+output "public_endpoint" {
+  value = "${aws_dsql_cluster.main.identifier}.dsql.${var.region}.on.aws"
+}
+
+output "privatelink_endpoint" {
+  value       = "${aws_dsql_cluster.main.identifier}.${local.service_identifier}.${var.region}.on.aws"
+  description = "Hostname to use from inside the VPC. Generate the auth token for this hostname too."
+}
+
+output "vpc_endpoint_service_name" {
+  value = aws_dsql_cluster.main.vpc_endpoint_service_name
 }
 
 output "vpc_endpoint_id" {
   value = aws_vpc_endpoint.dsql.id
-}
-
-output "note" {
-  value = "With private_dns_enabled=true, applications in this VPC connect using the same cluster endpoint. Traffic routes through PrivateLink automatically."
 }

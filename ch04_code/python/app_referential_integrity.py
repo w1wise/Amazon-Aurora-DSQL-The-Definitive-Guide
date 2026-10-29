@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
-""""Amazon Aurora DSQL: The Definitive Guide, by Wendy L. Wise
-Workaround: Application-level referential integrity without foreign keys."""
+"""Amazon Aurora DSQL: The Definitive Guide, by Wendy L. Wise
+
+Application-level referential integrity.
+
+DSQL supports native foreign keys (see dsql_compat_foreign_keys.py). This
+pattern is still useful when the extra reads foreign keys add hurt a hot
+write path, or when you want a custom error instead of a constraint
+violation. The checks and the inserts run in the same transaction, so they
+all read from the same snapshot.
+"""
 import argparse
 import uuid
 from dsql_helper import connect
@@ -9,23 +17,22 @@ from dsql_helper import connect
 def create_order(conn, customer_id: str, items: list[dict]) -> str:
     """Create an order with application-level referential integrity checks."""
     cur = conn.cursor()
-
-    # Verify customer exists
-    cur.execute("SELECT id FROM ch4_ref.customers WHERE id = %s;", (customer_id,))
-    if not cur.fetchone():
-        raise ValueError(f"Customer {customer_id} not found")
-
-    # Verify all products exist
-    product_ids = [item['product_id'] for item in items]
-    cur.execute("SELECT id FROM ch4_ref.products WHERE id = ANY(%s::uuid[]);", (product_ids,))
-    found = {str(r['id']) for r in cur.fetchall()}
-    missing = set(product_ids) - found
-    if missing:
-        raise ValueError(f"Products not found: {missing}")
-
-    # Create order and line items in one transaction
-    conn.autocommit = False
+    conn.autocommit = False   # checks and writes share one transaction and snapshot
     try:
+        # Verify customer exists
+        cur.execute("SELECT id FROM ch4_ref.customers WHERE id = %s;", (customer_id,))
+        if not cur.fetchone():
+            raise ValueError(f"Customer {customer_id} not found")
+
+        # Verify all products exist
+        product_ids = [item['product_id'] for item in items]
+        cur.execute("SELECT id FROM ch4_ref.products WHERE id = ANY(%s::uuid[]);", (product_ids,))
+        found = {str(r['id']) for r in cur.fetchall()}
+        missing = set(product_ids) - found
+        if missing:
+            raise ValueError(f"Products not found: {missing}")
+
+        # Create order and line items
         order_id = str(uuid.uuid4())
         cur.execute(
             "INSERT INTO ch4_ref.orders (id, customer_id) VALUES (%s, %s);",

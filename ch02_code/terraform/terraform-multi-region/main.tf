@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 6.0"
     }
   }
 }
@@ -31,7 +31,8 @@ variable "witness_region" {
   default = "us-west-2"
 }
 
-# Phase 1: Create both clusters with witness region only (no peering)
+# Create both clusters with the same witness Region. Each one waits in
+# PENDING_SETUP until it's peered.
 resource "aws_dsql_cluster" "cluster_1" {
   provider = aws.region1
 
@@ -64,36 +65,23 @@ resource "aws_dsql_cluster" "cluster_2" {
   }
 }
 
-# Phase 2: Peer them using null_resource + AWS CLI
-# (Terraform can't express bidirectional peering in a single apply without a cycle)
-resource "null_resource" "peer_clusters" {
-  depends_on = [aws_dsql_cluster.cluster_1, aws_dsql_cluster.cluster_2]
+# Peer them. Peering is bidirectional, so each cluster gets its own peering
+# resource that points at the other. Because the peering lives in separate
+# resources, there's no dependency cycle between the two clusters.
+resource "aws_dsql_cluster_peering" "cluster_1" {
+  provider = aws.region1
 
-  provisioner "local-exec" {
-    command = <<-EOT
-      echo "Peering cluster 1 -> cluster 2..."
-      aws dsql update-cluster \
-        --identifier ${aws_dsql_cluster.cluster_1.identifier} \
-        --multi-region-properties witnessRegion=${var.witness_region},clusters=${aws_dsql_cluster.cluster_2.arn} \
-        --region ${var.region_1}
+  identifier     = aws_dsql_cluster.cluster_1.identifier
+  clusters       = [aws_dsql_cluster.cluster_2.arn]
+  witness_region = var.witness_region
+}
 
-      echo "Peering cluster 2 -> cluster 1..."
-      aws dsql update-cluster \
-        --identifier ${aws_dsql_cluster.cluster_2.identifier} \
-        --multi-region-properties witnessRegion=${var.witness_region},clusters=${aws_dsql_cluster.cluster_1.arn} \
-        --region ${var.region_2}
+resource "aws_dsql_cluster_peering" "cluster_2" {
+  provider = aws.region2
 
-      echo "Waiting for clusters to become ACTIVE..."
-      while true; do
-        S1=$(aws dsql get-cluster --identifier ${aws_dsql_cluster.cluster_1.identifier} --region ${var.region_1} --query status --output text)
-        S2=$(aws dsql get-cluster --identifier ${aws_dsql_cluster.cluster_2.identifier} --region ${var.region_2} --query status --output text)
-        echo "  Cluster 1: $S1, Cluster 2: $S2"
-        if [ "$S1" = "ACTIVE" ] && [ "$S2" = "ACTIVE" ]; then break; fi
-        sleep 5
-      done
-      echo "Peering complete!"
-    EOT
-  }
+  identifier     = aws_dsql_cluster.cluster_2.identifier
+  clusters       = [aws_dsql_cluster.cluster_1.arn]
+  witness_region = var.witness_region
 }
 
 output "cluster_1_id" {

@@ -18,15 +18,15 @@ Outputs:
   ClusterId:
     Value: !GetAtt DSQLCluster.Identifier
   ClusterArn:
-    Value: !GetAtt DSQLCluster.Arn
+    Value: !GetAtt DSQLCluster.ResourceArn
   ClusterEndpoint:
-    Value: !Sub '${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws'
+    Value: !GetAtt DSQLCluster.Endpoint
   ConnectCommand:
     Value: !Sub >-
       TOKEN=$(aws dsql generate-db-connect-admin-auth-token
-      --hostname ${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws
+      --hostname ${DSQLCluster.Endpoint}
       --region ${AWS::Region}
       --expires-in 3600) &&
       PGPASSWORD=$TOKEN PGSSLMODE=require psql
-      --host=${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws
+      --host=${DSQLCluster.Endpoint}
       --port=5432 --dbname=postgres --username=admin

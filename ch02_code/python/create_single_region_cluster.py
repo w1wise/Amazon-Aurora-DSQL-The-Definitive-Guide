@@ -2,7 +2,6 @@
 """Create a single-region DSQL cluster and poll until ACTIVE."""
 import argparse
 import time
-import json
 import boto3
 
 
@@ -16,6 +15,7 @@ def main():
     client = boto3.client("dsql", region_name=args.region)
 
     print(f"Creating cluster in {args.region}...")
+    started = time.monotonic()
     resp = client.create_cluster(
         deletionProtectionEnabled=args.deletion_protection,
         tags={"Name": args.name, "Environment": "dev"},
@@ -23,7 +23,8 @@ def main():
 
     cluster_id = resp["identifier"]
     arn = resp["arn"]
-    endpoint = f"{cluster_id}.dsql.{args.region}.on.aws"
+    # The response includes the endpoint; older SDKs may not return it
+    endpoint = resp.get("endpoint") or f"{cluster_id}.dsql.{args.region}.on.aws"
 
     print(f"  Identifier: {cluster_id}")
     print(f"  ARN:        {arn}")
@@ -42,7 +43,7 @@ def main():
             return
         time.sleep(5)
 
-    print(f"\nCluster is ACTIVE!")
+    print(f"\nCluster is ACTIVE after {time.monotonic() - started:.0f} seconds!")
     print(f"Endpoint: {endpoint}")
     print(f"\nTo connect, run:")
     print(f"  python connect_admin.py --cluster-id {cluster_id} --region {args.region}")

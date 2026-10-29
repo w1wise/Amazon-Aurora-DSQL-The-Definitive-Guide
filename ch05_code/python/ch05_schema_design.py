@@ -3,9 +3,11 @@
 
 Chapter 5: Schema Design for DSQL — Code Examples Test Suite
 
-Tests all SQL and Python code examples from Chapter 5 against a live DSQL cluster.
-Verifies that DDL, index creation, application-level referential integrity patterns,
-schema migration patterns, and the complete e-commerce schema all work as documented.
+Tests the SQL and Python patterns from Chapter 5 against a live DSQL cluster:
+primary keys and identity columns, async/partial/expression/covering indexes
+(including EXPLAIN checks that the planner uses them), native foreign keys
+and application-level integrity patterns, migration rules, and the complete
+e-commerce schema from "Putting It All Together".
 
 Usage:
     1. python create_cluster.py --region us-east-1
@@ -15,98 +17,99 @@ Usage:
 import argparse
 import time
 import uuid
+
 import psycopg2
-from dsql_helper import connect
 
-MAX_OCC_RETRIES = 5
-OCC_BACKOFF_BASE = 0.1  # seconds
+from dsql_helper import connect, drop_schema, error_message, report, run_sql, run_tests
+
+SCHEMA = "ch5_test"
 
 
-def execute_with_retry(cur, conn, sql, params=None, max_retries=MAX_OCC_RETRIES):
-    """Execute SQL with OCC retry logic for serialization failures (OC000/OC001)."""
-    for attempt in range(max_retries):
-        try:
-            if params:
-                cur.execute(sql, params)
-            else:
-                cur.execute(sql)
-            return
-        except psycopg2.errors.SerializationFailure:
-            conn.rollback()
-            if attempt < max_retries - 1:
-                time.sleep(OCC_BACKOFF_BASE * (2 ** attempt))
-            else:
+class Suite:
+    """Tracks results across sections."""
+
+    def __init__(self, cur, conn):
+        self.cur, self.conn = cur, conn
+        self.passed = self.failed = 0
+
+    def section(self, title):
+        print("\n" + "=" * 60)
+        print(title)
+        print("=" * 60)
+
+    def sub(self, title):
+        print(f"\n  --- {title} ---")
+
+    def tests(self, tests, expected_pass):
+        p, f = run_tests(self.cur, self.conn, tests, expected_pass, schema=SCHEMA)
+        self.passed += p
+        self.failed += f
+
+    def check(self, name, ok, msg="", expected_pass=True):
+        if report(name, ok, msg, expected_pass):
+            self.passed += 1
+        else:
+            self.failed += 1
+
+    def fetch(self, sql, params=None):
+        """Run a query (retrying schema conflicts) and return its rows."""
+        for attempt in range(5):
+            try:
+                self.cur.execute(sql, params)
+                return self.cur.fetchall() if self.cur.description else []
+            except psycopg2.Error as e:
+                self.conn.rollback()
+                if "OC001" in error_message(e) and attempt < 4:
+                    time.sleep(0.5)
+                    continue
                 raise
 
+    def wait_for(self, job_rows):
+        """CALL sys.wait_for_job for a CREATE INDEX ASYNC / VALIDATE result."""
+        job_id = job_rows[0]["job_id"]
+        rows = self.fetch("CALL sys.wait_for_job(%s);", (job_id,))
+        return job_id, rows[0]["succeeded"]
 
-def test_sql(cur, conn, sql, schema="ch5_test"):
-    """Execute SQL and return (success, message). Retries on OCC conflicts."""
-    for attempt in range(MAX_OCC_RETRIES):
-        try:
-            cur.execute(sql)
-            return True, "accepted"
-        except psycopg2.errors.SerializationFailure:
-            conn.rollback()
-            if attempt < MAX_OCC_RETRIES - 1:
-                time.sleep(OCC_BACKOFF_BASE * (2 ** attempt))
-                cur.execute(f"SET search_path TO {schema};")
-                continue
-            else:
-                return False, "OCC conflict (max retries exceeded)"
-        except Exception as e:
-            conn.rollback()
-            cur.execute(f"SET search_path TO {schema};")
-            msg = e.diag.message_primary if hasattr(e, 'diag') and e.diag else str(e)
-            return False, msg
+    def plan(self, sql):
+        return "\n".join(r["QUERY PLAN"] for r in self.fetch("EXPLAIN " + sql))
+
+    def expect_plan(self, name, sql, must_contain):
+        text = self.plan(sql)
+        first = text.splitlines()[0]
+        self.check(name, must_contain in text, f"plan was: {first}")
+        print(f"               plan: {first.strip()[:80]}")
 
 
-def run_tests(cur, conn, tests, expected_pass):
-    """Run a list of tests and report results."""
-    passed = 0
-    failed = 0
-    for name, sql in tests:
-        success, msg = test_sql(cur, conn, sql)
-        if expected_pass:
-            if success:
-                passed += 1
-                print(f"  ✓ PASS       {name}")
-            else:
-                failed += 1
-                print(f"  ✗ FAIL       {name}")
-                print(f"               -> {msg[:80]}")
-        else:
-            if not success:
-                passed += 1
-                print(f"  ✓ REJECTED   {name}")
-            else:
-                failed += 1
-                print(f"  ! ACCEPTED   {name}")
-                print(f"               -> Feature may have been added!")
-    return passed, failed
+def test_primary_keys(s):
+    s.section("PRIMARY KEY STRATEGY")
 
-
-def test_primary_key_strategy(cur, conn):
-    """Test code examples from 'Primary Key Strategy' section."""
-    print("=" * 60)
-    print("PRIMARY KEY STRATEGY")
-    print("=" * 60)
-
-    # Sequential ID anti-pattern (expected to fail — GENERATED ALWAYS AS IDENTITY not supported)
-    print("\n  --- Sequential IDs (anti-pattern, expected to fail) ---")
-    unsupported = [
-        ("GENERATED ALWAYS AS IDENTITY", """
-            CREATE TABLE ch5_test.orders_serial (
-                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    s.sub("Sequential IDs work, but need bigint and an explicit CACHE")
+    s.tests([
+        ("IDENTITY with CACHE 65536", """
+            CREATE TABLE ch5_test.orders_seq (
+                id BIGINT GENERATED ALWAYS AS IDENTITY (CACHE 65536) PRIMARY KEY,
                 customer_id BIGINT NOT NULL,
                 total NUMERIC(10,2),
                 created_at TIMESTAMPTZ DEFAULT now()
             );"""),
-    ]
-    p1, f1 = run_tests(cur, conn, unsupported, expected_pass=False)
+        ("INSERT into IDENTITY table", """
+            INSERT INTO ch5_test.orders_seq (customer_id, total) VALUES (1, 9.99);"""),
+    ], expected_pass=True)
+    s.tests([
+        ("IDENTITY without CACHE", """
+            CREATE TABLE ch5_test.no_cache (id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY);"""),
+        ("IDENTITY on integer column", """
+            CREATE TABLE ch5_test.int_ident (id INT GENERATED ALWAYS AS IDENTITY (CACHE 1) PRIMARY KEY);"""),
+        ("SERIAL column", """
+            CREATE TABLE ch5_test.serial_test (id SERIAL PRIMARY KEY);"""),
+        ("CREATE SEQUENCE CACHE 100", """
+            CREATE SEQUENCE ch5_test.small_cache CACHE 100;"""),
+        ("uuidv7() (PostgreSQL 18 function)", """
+            SELECT uuidv7();"""),
+    ], expected_pass=False)
 
-    # UUID primary key (the correct pattern)
-    print("\n  --- UUID primary keys (recommended) ---")
-    supported = [
+    s.sub("UUID primary keys (recommended)")
+    s.tests([
         ("CREATE TABLE with UUID PK and gen_random_uuid()", """
             CREATE TABLE ch5_test.orders (
                 id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -118,23 +121,14 @@ def test_primary_key_strategy(cur, conn):
             );"""),
         ("INSERT with gen_random_uuid() default", """
             INSERT INTO ch5_test.orders (customer_id, total)
-            VALUES (gen_random_uuid(), 49.99)
-            RETURNING id;"""),
-    ]
-    p2, f2 = run_tests(cur, conn, supported, expected_pass=True)
+            VALUES (gen_random_uuid(), 49.99) RETURNING id;"""),
+        ("UPDATE a primary key value", """
+            UPDATE ch5_test.orders SET id = gen_random_uuid() WHERE total = 49.99;"""),
+    ], expected_pass=True)
 
-    # Composite primary keys
-    print("\n  --- Composite primary keys ---")
-    composite = [
-        ("CREATE TABLE order_items (UUID PK)", """
-            CREATE TABLE ch5_test.order_items (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                order_id UUID NOT NULL,
-                product_id UUID NOT NULL,
-                quantity INT NOT NULL,
-                unit_price NUMERIC(10,2) NOT NULL
-            );"""),
-        ("CREATE TABLE with composite PK (UUID + INT)", """
+    s.sub("Composite and natural keys")
+    s.tests([
+        ("Composite PK (UUID + INT)", """
             CREATE TABLE ch5_test.order_items_composite (
                 order_id UUID,
                 item_number INT,
@@ -142,559 +136,337 @@ def test_primary_key_strategy(cur, conn):
                 quantity INT NOT NULL,
                 PRIMARY KEY (order_id, item_number)
             );"""),
-    ]
-    p3, f3 = run_tests(cur, conn, composite, expected_pass=True)
-
-    # Natural keys
-    print("\n  --- Natural keys ---")
-    natural = [
-        ("TEXT primary key (email)", """
+        ("TEXT natural key (email)", """
             CREATE TABLE ch5_test.users (
                 email TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at TIMESTAMPTZ DEFAULT now()
             );"""),
         ("INSERT with natural key", """
-            INSERT INTO ch5_test.users (email, name)
-            VALUES ('lauren@example.com', 'Lauren');"""),
-    ]
-    p4, f4 = run_tests(cur, conn, natural, expected_pass=True)
-
-    total_pass = p1 + p2 + p3 + p4
-    total_fail = f1 + f2 + f3 + f4
-    return total_pass, total_fail
-
-
-def test_index_design(cur, conn):
-    """Test code examples from 'Index Design' section."""
-    print("\n" + "=" * 60)
-    print("INDEX DESIGN")
-    print("=" * 60)
-
-    # Need a products table for some index tests
-    execute_with_retry(cur, conn, """
-        CREATE TABLE ch5_test.products (
-            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-            sku TEXT NOT NULL,
-            name TEXT NOT NULL,
-            price NUMERIC(10,2) NOT NULL,
-            active BOOLEAN DEFAULT true
-        );""")
-
-    print("\n  --- CREATE INDEX ASYNC ---")
-    supported = [
-        ("CREATE INDEX ASYNC (single column)", """
-            CREATE INDEX ASYNC idx_orders_customer
-                ON ch5_test.orders (customer_id);"""),
-        ("CREATE INDEX ASYNC (covering with INCLUDE)", """
-            CREATE INDEX ASYNC idx_orders_status_covering
-                ON ch5_test.orders (status) INCLUDE (id, total);"""),
-        ("CREATE INDEX ASYNC (multi-column)", """
-            CREATE INDEX ASYNC idx_orders_cust_created
-                ON ch5_test.orders (customer_id, created_at);"""),
-        ("CREATE INDEX ASYNC (status)", """
-            CREATE INDEX ASYNC idx_orders_status
-                ON ch5_test.orders (status);"""),
-        ("CREATE INDEX ASYNC (products sku)", """
-            CREATE INDEX ASYNC idx_products_sku
-                ON ch5_test.products (sku);"""),
-    ]
-    p1, f1 = run_tests(cur, conn, supported, expected_pass=True)
-
-    # Check index build status (from monitoring example)
-    print("\n  --- Index monitoring queries ---")
-    monitoring = [
-        ("Query pg_index for validity", """
-            SELECT indexrelid, indisvalid
-            FROM pg_index
-            WHERE indrelid = 'ch5_test.orders'::regclass;"""),
-        ("Query sys.jobs for CREATE_INDEX", """
-            SELECT * FROM sys.jobs WHERE job_type = 'CREATE_INDEX';"""),
-    ]
-    p2, f2 = run_tests(cur, conn, monitoring, expected_pass=True)
-
-    # Unsupported index types
-    print("\n  --- Unsupported index features (expected to fail) ---")
-    unsupported = [
-        ("Partial index (WHERE clause)", """
-            CREATE INDEX ASYNC idx_orders_pending
-                ON ch5_test.orders (id) WHERE status = 'pending';"""),
-        ("Expression index (lower())", """
-            CREATE INDEX ASYNC idx_users_email_lower
-                ON ch5_test.users (lower(email));"""),
-    ]
-    p3, f3 = run_tests(cur, conn, unsupported, expected_pass=False)
-
-    # Workarounds for missing index types
-    print("\n  --- Index workarounds ---")
-    workarounds = [
-        ("Queue table workaround for partial index", """
-            CREATE TABLE ch5_test.pending_orders (
-                order_id UUID PRIMARY KEY,
-                queued_at TIMESTAMPTZ DEFAULT now()
-            );"""),
-        ("ALTER TABLE ADD COLUMN for expression index workaround", """
-            ALTER TABLE ch5_test.users ADD COLUMN email_lower TEXT;"""),
-        ("CREATE INDEX ASYNC on app-maintained column", """
-            CREATE INDEX ASYNC idx_users_email_lower
-                ON ch5_test.users (email_lower);"""),
-    ]
-    p4, f4 = run_tests(cur, conn, workarounds, expected_pass=True)
-
-    total_pass = p1 + p2 + p3 + p4
-    total_fail = f1 + f2 + f3 + f4
-    return total_pass, total_fail
+            INSERT INTO ch5_test.users (email, name) VALUES ('Lauren@Example.com', 'Lauren');"""),
+    ], expected_pass=True)
+    s.tests([
+        ("Primary key with 9 columns (max is 8)", """
+            CREATE TABLE ch5_test.wide_pk (a int, b int, c int, d int, e int, f int, g int, h int, i int,
+                PRIMARY KEY (a, b, c, d, e, f, g, h, i));"""),
+    ], expected_pass=False)
 
 
-def test_referential_integrity_patterns(cur, conn):
-    """Test code examples from 'Designing Without Foreign Keys' section."""
-    print("\n" + "=" * 60)
-    print("REFERENTIAL INTEGRITY PATTERNS")
-    print("=" * 60)
+def test_indexes(s):
+    s.section("INDEX DESIGN")
 
-    # Pattern 1: Application-level validation
-    print("\n  --- Pattern 1: Application-level validation ---")
+    # Enough rows, with a selective 'pending' subset, for the planner to prefer indexes
+    s.fetch("""CREATE TABLE ch5_test.idx_orders (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        customer_id UUID NOT NULL,
+        status TEXT NOT NULL,
+        email TEXT NOT NULL,
+        total NUMERIC(10,2),
+        payload JSONB,
+        note TEXT,
+        created_at TIMESTAMPTZ DEFAULT now()
+    );""")
+    for batch in range(4):
+        lo, hi = batch * 2500 + 1, (batch + 1) * 2500
+        s.fetch(f"""INSERT INTO ch5_test.idx_orders (customer_id, status, email, total, payload, note)
+            SELECT gen_random_uuid(),
+                   CASE WHEN g % 200 = 0 THEN 'pending' ELSE 'shipped' END,
+                   'User' || g || '@Example.com', g,
+                   jsonb_build_object('source', CASE WHEN g % 200 = 1 THEN 'kiosk' ELSE 'web' END),
+                   repeat('n', 200)
+            FROM generate_series({lo}, {hi}) g;""")
 
-    # Seed data for validation tests
-    execute_with_retry(cur, conn, """
-        INSERT INTO ch5_test.orders (id, customer_id, total, status)
-        VALUES (%s, %s, 25.00, 'pending')
-        RETURNING id;
-    """, (str(uuid.uuid4()), str(uuid.uuid4())))
-    order_row = cur.fetchone()
-    order_id = str(order_row['id'])
+    s.sub("CREATE INDEX ASYNC, sys.jobs, and CALL sys.wait_for_job")
+    rows = s.fetch("CREATE INDEX ASYNC idx_io_customer ON ch5_test.idx_orders (customer_id, created_at);")
+    s.check("CREATE INDEX ASYNC returns a job_id", bool(rows and rows[0].get("job_id")))
+    job = s.fetch("SELECT job_type, status FROM sys.jobs WHERE job_id = %s;", (rows[0]["job_id"],))
+    s.check("sys.jobs reports job_type INDEX_BUILD", job and job[0]["job_type"] == "INDEX_BUILD",
+            f"got {job}")
+    _, ok = s.wait_for(rows)
+    s.check("CALL sys.wait_for_job succeeds", ok)
+    s.tests([("SELECT sys.wait_for_job (it's a procedure)",
+              f"SELECT sys.wait_for_job('{rows[0]['job_id']}');")], expected_pass=False)
+    s.tests([
+        ("CREATE INDEX ASYNC IF NOT EXISTS (re-run is a no-op)", """
+            CREATE INDEX ASYNC IF NOT EXISTS idx_io_customer ON ch5_test.idx_orders (customer_id, created_at);"""),
+        ("pg_index validity query", """
+            SELECT relname AS index_name, indisvalid AS is_valid
+            FROM pg_index, pg_class
+            WHERE pg_class.oid = indexrelid AND indrelid = 'ch5_test.idx_orders'::regclass;"""),
+    ], expected_pass=True)
 
-    execute_with_retry(cur, conn, """
-        INSERT INTO ch5_test.products (id, sku, name, price)
-        VALUES (%s, 'TEST-001', 'Test Product', 19.99)
-        RETURNING id;
-    """, (str(uuid.uuid4()),))
-    product_row = cur.fetchone()
-    product_id = str(product_row['id'])
+    s.sub("Covering, partial, and expression indexes (checked with EXPLAIN)")
+    s.wait_for(s.fetch("CREATE INDEX ASYNC idx_io_status_cov ON ch5_test.idx_orders (status) INCLUDE (id, total);"))
+    s.wait_for(s.fetch("""CREATE INDEX ASYNC idx_io_pending ON ch5_test.idx_orders (created_at)
+                          INCLUDE (total) WHERE status = 'pending';"""))
+    s.wait_for(s.fetch("CREATE INDEX ASYNC idx_io_email_lower ON ch5_test.idx_orders ((lower(email)));"))
+    s.wait_for(s.fetch("CREATE INDEX ASYNC idx_io_source ON ch5_test.idx_orders ((payload->>'source'));"))
+    s.fetch("ANALYZE ch5_test.idx_orders;")
 
-    # Simulate the application-level validation pattern
-    passed = 0
-    failed = 0
+    s.expect_plan("Covering index gives an Index Only Scan",
+                  "SELECT id, status, total FROM ch5_test.idx_orders WHERE status = 'pending'",
+                  "Index Only Scan using idx_io_status_cov")
+    s.expect_plan("Partial index used when the query implies its predicate",
+                  "SELECT created_at, total FROM ch5_test.idx_orders "
+                  "WHERE status = 'pending' AND created_at > now() - interval '1 day'",
+                  "idx_io_pending")
+    s.expect_plan("Expression index used for lower(email)",
+                  "SELECT id FROM ch5_test.idx_orders WHERE lower(email) = 'user5@example.com'",
+                  "idx_io_email_lower")
+    s.expect_plan("Expression index used for a jsonb field",
+                  "SELECT id FROM ch5_test.idx_orders WHERE payload->>'source' = 'kiosk'",
+                  "idx_io_source")
 
-    # Valid parent check + insert (with OCC retry on the whole transaction)
-    conn.autocommit = False
-    occ_success = False
-    for attempt in range(MAX_OCC_RETRIES):
+    s.sub("Unsupported index features (expected to fail)")
+    s.tests([
+        ("CREATE INDEX without ASYNC", "CREATE INDEX idx_sync ON ch5_test.idx_orders (status);"),
+        ("CREATE INDEX ASYNC USING gin", "CREATE INDEX ASYNC idx_gin ON ch5_test.idx_orders USING gin (payload);"),
+        ("Index directly on a jsonb column", "CREATE INDEX ASYNC idx_jsonb ON ch5_test.idx_orders (payload);"),
+        ("DESC on an index key column", "CREATE INDEX ASYNC idx_desc ON ch5_test.idx_orders (created_at DESC);"),
+        ("Expression as an INCLUDE column", """
+            CREATE INDEX ASYNC idx_incl_expr ON ch5_test.idx_orders (status) INCLUDE ((lower(email)));"""),
+        ("Expression index with a non-immutable function", """
+            CREATE INDEX ASYNC idx_now ON ch5_test.idx_orders ((created_at > now()));"""),
+    ], expected_pass=False)
+
+
+def test_referential_integrity(s):
+    s.section("REFERENTIAL INTEGRITY")
+
+    s.fetch("""CREATE TABLE ch5_test.products (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        sku TEXT NOT NULL, name TEXT NOT NULL, price NUMERIC(10,2) NOT NULL);""")
+    s.fetch("""CREATE TABLE ch5_test.order_items (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        order_id UUID NOT NULL, product_id UUID NOT NULL,
+        quantity INT NOT NULL, unit_price NUMERIC(10,2) NOT NULL);""")
+    order_id = str(s.fetch("""INSERT INTO ch5_test.orders (customer_id, total)
+                              VALUES (gen_random_uuid(), 25.00) RETURNING id;""")[0]["id"])
+    product_id = str(s.fetch("""INSERT INTO ch5_test.products (sku, name, price)
+                                VALUES ('TEST-001', 'Test Product', 19.99) RETURNING id;""")[0]["id"])
+
+    s.sub("Native foreign keys on an existing table: NOT VALID, then ASYNC VALIDATE")
+    s.tests([("ADD FOREIGN KEY ... NOT VALID", """
+        ALTER TABLE ch5_test.order_items ADD CONSTRAINT fk_items_product
+        FOREIGN KEY (product_id) REFERENCES ch5_test.products NOT VALID;""")], expected_pass=True)
+    rows = s.fetch("ALTER TABLE ASYNC ch5_test.order_items VALIDATE CONSTRAINT fk_items_product;")
+    _, ok = s.wait_for(rows)
+    s.check("ALTER TABLE ASYNC VALIDATE CONSTRAINT completes", ok)
+    s.tests([("INSERT referencing a missing product", f"""
+        INSERT INTO ch5_test.order_items (order_id, product_id, quantity, unit_price)
+        VALUES ('{order_id}', '{uuid.uuid4()}', 1, 1.00);""")], expected_pass=False)
+
+    s.sub("Pattern 1: Application-level validation in one transaction")
+    conn, cur = s.conn, s.cur
+    for attempt in range(5):
         try:
+            cur.execute("BEGIN;")
             cur.execute("SELECT id FROM ch5_test.orders WHERE id = %s;", (order_id,))
-            order = cur.fetchone()
-            assert order is not None, "Order should exist"
-
+            order_ok = cur.fetchone() is not None
             cur.execute("SELECT id FROM ch5_test.products WHERE id = %s;", (product_id,))
-            product = cur.fetchone()
-            assert product is not None, "Product should exist"
-
-            cur.execute("""
-                INSERT INTO ch5_test.order_items (id, order_id, product_id, quantity, unit_price)
-                VALUES (%s, %s, %s, 2, 19.99);
-            """, (str(uuid.uuid4()), order_id, product_id))
-            conn.commit()
-            occ_success = True
+            product_ok = cur.fetchone() is not None
+            if order_ok and product_ok:
+                cur.execute("""INSERT INTO ch5_test.order_items (order_id, product_id, quantity, unit_price)
+                               VALUES (%s, %s, 2, 19.99);""", (order_id, product_id))
+            cur.execute("COMMIT;")
+            s.check("Checks and insert committed together", order_ok and product_ok)
             break
         except psycopg2.errors.SerializationFailure:
-            conn.rollback()
-            if attempt < MAX_OCC_RETRIES - 1:
-                time.sleep(OCC_BACKOFF_BASE * (2 ** attempt))
-            continue
-        except Exception as e:
-            conn.rollback()
-            failed += 1
-            print(f"  ✗ FAIL       App-level validation: valid parent insert")
-            print(f"               -> {str(e)[:80]}")
-            break
-    if occ_success:
-        passed += 1
-        print(f"  ✓ PASS       App-level validation: valid parent insert")
-    elif failed == 0:
-        failed += 1
-        print(f"  ✗ FAIL       App-level validation: valid parent insert")
-        print(f"               -> OCC conflict (max retries exceeded)")
-    conn.autocommit = True
+            cur.execute("ROLLBACK;")
+            time.sleep(0.1 * 2 ** attempt)
+    missing = s.fetch("SELECT id FROM ch5_test.orders WHERE id = %s;", (str(uuid.uuid4()),))
+    s.check("Non-existent parent detected", not missing)
 
-    # Invalid parent check (should raise ValueError in app logic)
-    fake_order_id = str(uuid.uuid4())
-    cur.execute("SELECT id FROM ch5_test.orders WHERE id = %s;", (fake_order_id,))
-    result = cur.fetchone()
-    if result is None:
-        passed += 1
-        print(f"  ✓ PASS       App-level validation: non-existent parent detected")
-    else:
-        failed += 1
-        print(f"  ✗ FAIL       App-level validation: non-existent parent detected")
+    s.sub("Pattern 2: Soft deletes")
+    s.tests([
+        ("ALTER TABLE ADD COLUMN deleted_at", "ALTER TABLE ch5_test.orders ADD COLUMN deleted_at TIMESTAMPTZ;"),
+        ("Soft delete (UPDATE SET deleted_at)",
+         f"UPDATE ch5_test.orders SET deleted_at = now() WHERE id = '{order_id}';"),
+        ("Query filtering soft-deleted rows",
+         "SELECT * FROM ch5_test.orders WHERE deleted_at IS NULL;"),
+        ("Partial index on live rows", """
+            CREATE INDEX ASYNC idx_orders_live ON ch5_test.orders (customer_id) WHERE deleted_at IS NULL;"""),
+    ], expected_pass=True)
 
-    # Pattern 2: Soft deletes
-    print("\n  --- Pattern 2: Soft deletes ---")
-    soft_delete = [
-        ("ALTER TABLE ADD COLUMN deleted_at", """
-            ALTER TABLE ch5_test.orders ADD COLUMN deleted_at TIMESTAMPTZ;"""),
-        ("Soft delete (UPDATE SET deleted_at)", f"""
-            UPDATE ch5_test.orders SET deleted_at = now() WHERE id = '{order_id}';"""),
-        ("Query filtering soft-deleted rows", """
-            SELECT * FROM ch5_test.orders WHERE deleted_at IS NULL;"""),
-    ]
-    p2, f2 = run_tests(cur, conn, soft_delete, expected_pass=True)
-    passed += p2
-    failed += f2
+    s.sub("Pattern 3: Orphan detection")
+    s.tests([("LEFT JOIN orphan detection query", """
+        SELECT oi.order_id, oi.id
+        FROM ch5_test.order_items oi
+        LEFT JOIN ch5_test.orders o ON o.id = oi.order_id
+        WHERE o.id IS NULL;""")], expected_pass=True)
 
-    # Pattern 3: Eventual consistency cleanup (LEFT JOIN orphan detection)
-    print("\n  --- Pattern 3: Eventual consistency cleanup ---")
-    orphan_detection = [
-        ("LEFT JOIN orphan detection query", """
-            SELECT oi.order_id, oi.id
-            FROM ch5_test.order_items oi
-            LEFT JOIN ch5_test.orders o ON o.id = oi.order_id
-            WHERE o.id IS NULL;"""),
-    ]
-    p3, f3 = run_tests(cur, conn, orphan_detection, expected_pass=True)
-    passed += p3
-    failed += f3
-
-    # Pattern 4: ON CONFLICT
-    print("\n  --- Pattern 4: Idempotent writes with ON CONFLICT ---")
-    item_id = str(uuid.uuid4())
-    on_conflict = [
-        ("INSERT ... ON CONFLICT DO NOTHING", f"""
-            INSERT INTO ch5_test.order_items (id, order_id, product_id, quantity, unit_price)
-            VALUES ('{item_id}', '{order_id}', '{product_id}', 1, 19.99)
-            ON CONFLICT (id) DO NOTHING;"""),
-        ("INSERT ... ON CONFLICT DO NOTHING (duplicate)", f"""
-            INSERT INTO ch5_test.order_items (id, order_id, product_id, quantity, unit_price)
-            VALUES ('{item_id}', '{order_id}', '{product_id}', 1, 19.99)
-            ON CONFLICT (id) DO NOTHING;"""),
-    ]
-    p4, f4 = run_tests(cur, conn, on_conflict, expected_pass=True)
-    passed += p4
-    failed += f4
-
-    # Pattern 5: Cascade delete in application
-    print("\n  --- Pattern 5: Domain events / cascade delete ---")
-    cascade_order_id = str(uuid.uuid4())
-    execute_with_retry(cur, conn, """
-        INSERT INTO ch5_test.orders (id, customer_id, total, status)
-        VALUES (%s, %s, 100.00, 'pending');
-    """, (cascade_order_id, str(uuid.uuid4())))
-    execute_with_retry(cur, conn, """
-        INSERT INTO ch5_test.order_items (id, order_id, product_id, quantity, unit_price)
-        VALUES (%s, %s, %s, 5, 19.99);
-    """, (str(uuid.uuid4()), cascade_order_id, product_id))
-
-    conn.autocommit = False
-    occ_success = False
-    for attempt in range(MAX_OCC_RETRIES):
-        try:
-            cur.execute("DELETE FROM ch5_test.order_items WHERE order_id = %s;", (cascade_order_id,))
-            cur.execute("DELETE FROM ch5_test.orders WHERE id = %s;", (cascade_order_id,))
-            conn.commit()
-            occ_success = True
-            break
-        except psycopg2.errors.SerializationFailure:
-            conn.rollback()
-            if attempt < MAX_OCC_RETRIES - 1:
-                time.sleep(OCC_BACKOFF_BASE * (2 ** attempt))
-            continue
-        except Exception as e:
-            conn.rollback()
-            failed += 1
-            print(f"  ✗ FAIL       App-level cascade delete")
-            print(f"               -> {str(e)[:80]}")
-            break
-    if occ_success:
-        passed += 1
-        print(f"  ✓ PASS       App-level cascade delete (children then parent)")
-    elif failed == 0:
-        failed += 1
-        print(f"  ✗ FAIL       App-level cascade delete")
-        print(f"               -> OCC conflict (max retries exceeded)")
-    conn.autocommit = True
-
-    return passed, failed
-
-
-def test_schema_migrations(cur, conn):
-    """Test code examples from 'Schema Migrations' section."""
-    print("\n" + "=" * 60)
-    print("SCHEMA MIGRATIONS")
-    print("=" * 60)
-
-    # Idempotent migration pattern
-    print("\n  --- Idempotent migrations ---")
-    migrations = [
-        ("CREATE TABLE IF NOT EXISTS", """
-            CREATE TABLE IF NOT EXISTS ch5_test.orders (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                customer_id UUID NOT NULL,
-                total NUMERIC(10,2)
-            );"""),
-        ("CREATE TABLE IF NOT EXISTS (re-run)", """
-            CREATE TABLE IF NOT EXISTS ch5_test.orders (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                customer_id UUID NOT NULL,
-                total NUMERIC(10,2)
-            );"""),
-    ]
-    p1, f1 = run_tests(cur, conn, migrations, expected_pass=True)
-
-    # Batch backfill pattern
-    print("\n  --- Batch backfill pattern ---")
-    # Insert some users for the backfill test
-    for i in range(5):
-        execute_with_retry(cur, conn, """
-            INSERT INTO ch5_test.users (email, name)
-            VALUES (%s, %s)
-            ON CONFLICT (email) DO NOTHING;
-        """, (f"user{i}@example.com", f"User {i}"))
-
-    # Simulate the backfill_email_lower pattern (uses subquery since DSQL
-    # doesn't support LIMIT on UPDATE directly)
-    passed = 0
-    failed = 0
+    s.sub("Pattern 4: Bounded cascade delete in one transaction")
+    cascade_id = str(s.fetch("""INSERT INTO ch5_test.orders (customer_id, total)
+                                VALUES (gen_random_uuid(), 100.00) RETURNING id;""")[0]["id"])
+    s.fetch("""INSERT INTO ch5_test.order_items (order_id, product_id, quantity, unit_price)
+               VALUES (%s, %s, 5, 19.99);""", (cascade_id, product_id))
+    ok, msg = True, ""
     try:
-        batch_size = 2
-        total_updated = 0
+        cur.execute("BEGIN;")
+        cur.execute("DELETE FROM ch5_test.order_items WHERE order_id = %s;", (cascade_id,))
+        cur.execute("DELETE FROM ch5_test.orders WHERE id = %s;", (cascade_id,))
+        cur.execute("COMMIT;")
+    except psycopg2.Error as e:
+        cur.execute("ROLLBACK;")
+        ok, msg = False, error_message(e)
+    s.check("Delete children then parent", ok, msg)
+
+
+def test_migrations(s):
+    s.section("SCHEMA MIGRATIONS")
+
+    s.sub("Idempotent DDL")
+    s.tests([
+        ("CREATE TABLE IF NOT EXISTS (existing table)", """
+            CREATE TABLE IF NOT EXISTS ch5_test.orders (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                customer_id UUID NOT NULL, total NUMERIC(10,2));"""),
+        ("CREATE INDEX ASYNC IF NOT EXISTS", """
+            CREATE INDEX ASYNC IF NOT EXISTS idx_orders_customer ON ch5_test.orders (customer_id);"""),
+    ], expected_pass=True)
+
+    s.sub("Adding columns and defaults")
+    s.tests([
+        ("ADD COLUMN (type only)", "ALTER TABLE ch5_test.orders ADD COLUMN channel TEXT;"),
+        ("ALTER COLUMN SET DEFAULT (separate statement)",
+         "ALTER TABLE ch5_test.orders ALTER COLUMN channel SET DEFAULT 'web';"),
+        ("CHECK (col IS NOT NULL) NOT VALID", """
+            ALTER TABLE ch5_test.orders ADD CONSTRAINT chk_channel CHECK (channel IS NOT NULL) NOT VALID;"""),
+        ("DROP COLUMN", "ALTER TABLE ch5_test.orders DROP COLUMN updated_at;"),
+    ], expected_pass=True)
+    s.tests([
+        ("ADD COLUMN ... DEFAULT inline", "ALTER TABLE ch5_test.orders ADD COLUMN region TEXT DEFAULT 'us';"),
+        ("ADD COLUMN ... NOT NULL inline", "ALTER TABLE ch5_test.orders ADD COLUMN region TEXT NOT NULL;"),
+        ("ALTER COLUMN SET NOT NULL", "ALTER TABLE ch5_test.orders ALTER COLUMN channel SET NOT NULL;"),
+        ("ALTER COLUMN TYPE", "ALTER TABLE ch5_test.orders ALTER COLUMN channel TYPE varchar(20);"),
+        ("ADD CHECK without NOT VALID", """
+            ALTER TABLE ch5_test.orders ADD CONSTRAINT chk_total CHECK (total >= 0);"""),
+        ("TRUNCATE", "TRUNCATE ch5_test.users;"),
+    ], expected_pass=False)
+
+    s.sub("Batched backfill (stays under the 3,000-row limit)")
+    s.fetch("""CREATE TABLE ch5_test.backfill (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(), total NUMERIC(10,2));""")
+    for _ in range(2):   # 3,500 rows, inserted in two transactions
+        s.fetch("INSERT INTO ch5_test.backfill (total) SELECT g FROM generate_series(1, 1750) g;")
+    s.fetch("ALTER TABLE ch5_test.backfill ADD COLUMN region TEXT;")
+    s.tests([("Backfill all 3,500 rows in one statement",
+              "UPDATE ch5_test.backfill SET region = 'us';")], expected_pass=False)
+    total = 0
+    try:
         while True:
-            execute_with_retry(cur, conn, """
-                UPDATE ch5_test.users
-                SET email_lower = lower(email)
-                WHERE email IN (
-                    SELECT email FROM ch5_test.users
-                    WHERE email_lower IS NULL
-                    LIMIT %s
-                );
-            """, (batch_size,))
-            rows_updated = cur.rowcount
-            if rows_updated == 0:
+            rows = s.fetch("""
+                UPDATE ch5_test.backfill SET region = 'us'
+                WHERE id IN (SELECT id FROM ch5_test.backfill WHERE region IS NULL LIMIT 1000)
+                RETURNING id;""")
+            if not rows:
                 break
-            total_updated += rows_updated
+            total += len(rows)
+        s.check(f"Backfill in batches of 1,000 ({total} rows)", total == 3500, f"updated {total}")
+    except psycopg2.Error as e:
+        s.check("Backfill in batches of 1,000", False, error_message(e))
 
-        passed += 1
-        print(f"  ✓ PASS       Batch backfill pattern ({total_updated} rows updated)")
-    except Exception as e:
-        conn.rollback()
-        failed += 1
-        print(f"  ✗ FAIL       Batch backfill pattern")
-        print(f"               -> {str(e)[:80]}")
-
-    # Verify pg_index invalid check (wait_for_indexes pattern)
-    print("\n  --- Index validity check ---")
-    validity = [
-        ("Query pg_index for indisvalid count", """
-            SELECT count(*) AS invalid_count
-            FROM pg_index WHERE NOT indisvalid;"""),
-    ]
-    p3, f3 = run_tests(cur, conn, validity, expected_pass=True)
-    passed += p3
-    failed += f3
-
-    # DDL transaction limitation (each DDL is independent)
-    print("\n  --- DDL transaction constraints ---")
-    ddl_constraints = [
-        ("No TRUNCATE (expected to fail)", """
-            TRUNCATE ch5_test.users;"""),
-    ]
-    p4, f4 = run_tests(cur, conn, ddl_constraints, expected_pass=False)
-    passed += p4
-    failed += f4
-
-    return p1 + passed, f1 + failed
+    s.sub("Waiting for async jobs")
+    pending = s.fetch("SELECT count(*) AS n FROM sys.jobs WHERE status IN ('submitted', 'processing');")
+    s.check("sys.jobs pending-job query", pending is not None)
 
 
-def test_complete_schema(cur, conn):
-    """Test the complete e-commerce schema from 'Putting It All Together' section."""
-    print("\n" + "=" * 60)
-    print("COMPLETE E-COMMERCE SCHEMA")
-    print("=" * 60)
-
-    # Drop and recreate in a clean schema to test the full example as-is
-    execute_with_retry(cur, conn, "DROP SCHEMA IF EXISTS ch5_ecom CASCADE;")
-    execute_with_retry(cur, conn, "CREATE SCHEMA ch5_ecom;")
-    execute_with_retry(cur, conn, "SET search_path TO ch5_ecom;")
-
-    print("\n  --- Table creation ---")
-    tables = [
-        ("CREATE TABLE customers", """
-            CREATE TABLE ch5_ecom.customers (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                email TEXT NOT NULL,
-                email_lower TEXT NOT NULL,
-                name TEXT NOT NULL,
-                created_at TIMESTAMPTZ DEFAULT now()
-            );"""),
-        ("CREATE TABLE products", """
-            CREATE TABLE ch5_ecom.products (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                sku TEXT NOT NULL,
-                name TEXT NOT NULL,
-                price NUMERIC(10,2) NOT NULL,
-                active BOOLEAN DEFAULT true
-            );"""),
-        ("CREATE TABLE orders", """
-            CREATE TABLE ch5_ecom.orders (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                customer_id UUID NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
-                total NUMERIC(10,2),
-                created_at TIMESTAMPTZ DEFAULT now(),
-                updated_at TIMESTAMPTZ DEFAULT now()
-            );"""),
-        ("CREATE TABLE order_items", """
-            CREATE TABLE ch5_ecom.order_items (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                order_id UUID NOT NULL,
-                product_id UUID NOT NULL,
-                quantity INT NOT NULL,
-                unit_price NUMERIC(10,2) NOT NULL
-            );"""),
-        ("CREATE TABLE order_events", """
-            CREATE TABLE ch5_ecom.order_events (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                order_id UUID NOT NULL,
-                event_type TEXT NOT NULL,
-                payload JSON,
-                created_at TIMESTAMPTZ DEFAULT now()
-            );"""),
-    ]
-    p1, f1 = run_tests(cur, conn, tables, expected_pass=True)
-
-    print("\n  --- Index creation ---")
-    indexes = [
-        ("idx_customers_email", """
-            CREATE INDEX ASYNC idx_customers_email
-                ON ch5_ecom.customers (email_lower);"""),
-        ("idx_products_sku", """
-            CREATE INDEX ASYNC idx_products_sku
-                ON ch5_ecom.products (sku);"""),
-        ("idx_orders_customer", """
-            CREATE INDEX ASYNC idx_orders_customer
-                ON ch5_ecom.orders (customer_id);"""),
-        ("idx_orders_status_created", """
-            CREATE INDEX ASYNC idx_orders_status_created
-                ON ch5_ecom.orders (status, created_at);"""),
-        ("idx_order_items_order", """
-            CREATE INDEX ASYNC idx_order_items_order
-                ON ch5_ecom.order_items (order_id);"""),
-        ("idx_order_events_order", """
-            CREATE INDEX ASYNC idx_order_events_order
-                ON ch5_ecom.order_events (order_id);"""),
-        ("idx_order_events_type_time", """
-            CREATE INDEX ASYNC idx_order_events_type_time
-                ON ch5_ecom.order_events (event_type, created_at);"""),
-    ]
-    p2, f2 = run_tests(cur, conn, indexes, expected_pass=True)
-
-    # Insert test data and run queries
-    print("\n  --- End-to-end DML on complete schema ---")
-    passed = 0
-    failed = 0
-
-    try:
-        # Insert a customer
-        cur.execute("""
-            INSERT INTO ch5_ecom.customers (email, email_lower, name)
-            VALUES ('Leslie@Example.com', 'leslie@example.com', 'Leslie')
-            RETURNING id;
-        """)
-        customer_id = str(cur.fetchone()['id'])
-
-        # Insert a product
-        cur.execute("""
-            INSERT INTO ch5_ecom.products (sku, name, price)
-            VALUES ('WDG-001', 'Widget', 9.99)
-            RETURNING id;
-        """)
-        product_id = str(cur.fetchone()['id'])
-
-        # Create an order
-        cur.execute("""
-            INSERT INTO ch5_ecom.orders (customer_id, total, status)
-            VALUES (%s, 19.98, 'pending')
-            RETURNING id;
-        """, (customer_id,))
-        ecom_order_id = str(cur.fetchone()['id'])
-
-        # Add order items
-        cur.execute("""
-            INSERT INTO ch5_ecom.order_items (order_id, product_id, quantity, unit_price)
-            VALUES (%s, %s, 2, 9.99);
-        """, (ecom_order_id, product_id))
-
-        # Add order event
-        cur.execute("""
-            INSERT INTO ch5_ecom.order_events (order_id, event_type, payload)
-            VALUES (%s, 'created', '{"source": "web"}');
-        """, (ecom_order_id,))
-
-        passed += 1
-        print(f"  ✓ PASS       Insert customer → product → order → items → events")
-    except Exception as e:
-        conn.rollback()
-        failed += 1
-        print(f"  ✗ FAIL       End-to-end insert chain")
-        print(f"               -> {str(e)[:80]}")
-
-    # Query patterns from the chapter
-    queries = [
-        ("SELECT with customer_id filter", f"""
-            SELECT id, status, total FROM ch5_ecom.orders
-            WHERE customer_id = '{customer_id}';"""),
-        ("SELECT with status filter (covering index candidate)", """
-            SELECT id, status, total FROM ch5_ecom.orders
-            WHERE status = 'pending';"""),
-        ("SELECT order_items by order_id", f"""
-            SELECT * FROM ch5_ecom.order_items
-            WHERE order_id = '{ecom_order_id}';"""),
-        ("SELECT order_events by type and time range", """
-            SELECT * FROM ch5_ecom.order_events
-            WHERE event_type = 'created'
-            AND created_at > now() - interval '1 hour';"""),
-        ("Case-insensitive email lookup via email_lower", """
-            SELECT id, email, name FROM ch5_ecom.customers
-            WHERE email_lower = 'leslie@example.com';"""),
-    ]
-    p3, f3 = run_tests(cur, conn, queries, expected_pass=True)
-    passed += p3
-    failed += f3
-
-    return p1 + p2 + passed, f1 + f2 + failed
+SHOP_SCHEMA = [
+    "CREATE SCHEMA ch5_shop",
+    """CREATE TABLE ch5_shop.customers (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        email TEXT NOT NULL,
+        name TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT now())""",
+    "CREATE UNIQUE INDEX ASYNC idx_customers_email ON ch5_shop.customers ((lower(email)))",
+    """CREATE TABLE ch5_shop.products (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        sku TEXT NOT NULL,
+        name TEXT NOT NULL,
+        price NUMERIC(10,2) NOT NULL,
+        active BOOLEAN DEFAULT true)""",
+    "CREATE UNIQUE INDEX ASYNC idx_products_sku ON ch5_shop.products (sku)",
+    """CREATE TABLE ch5_shop.orders (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        customer_id UUID NOT NULL REFERENCES ch5_shop.customers ON DELETE RESTRICT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        total NUMERIC(10,2),
+        created_at TIMESTAMPTZ DEFAULT now(),
+        updated_at TIMESTAMPTZ DEFAULT now())""",
+    "CREATE INDEX ASYNC idx_orders_customer ON ch5_shop.orders (customer_id, created_at)",
+    """CREATE INDEX ASYNC idx_orders_open
+        ON ch5_shop.orders (created_at) INCLUDE (id, customer_id, total)
+        WHERE status IN ('pending', 'processing')""",
+    """CREATE TABLE ch5_shop.order_items (
+        order_id UUID NOT NULL REFERENCES ch5_shop.orders ON DELETE CASCADE,
+        item_number INT NOT NULL,
+        product_id UUID NOT NULL REFERENCES ch5_shop.products ON DELETE RESTRICT,
+        quantity INT NOT NULL CHECK (quantity > 0),
+        unit_price NUMERIC(10,2) NOT NULL,
+        PRIMARY KEY (order_id, item_number))""",
+    """CREATE TABLE ch5_shop.order_events (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        order_id UUID NOT NULL,
+        event_type TEXT NOT NULL,
+        payload JSONB,
+        created_at TIMESTAMPTZ DEFAULT now())""",
+    "CREATE INDEX ASYNC idx_order_events_order ON ch5_shop.order_events (order_id, created_at)",
+    "CREATE INDEX ASYNC idx_order_events_source ON ch5_shop.order_events ((payload->>'source'))",
+]
 
 
-def test_flyway_alembic_patterns(cur, conn):
-    """Test the Flyway/Alembic migration SQL patterns."""
-    print("\n" + "=" * 60)
-    print("MIGRATION TOOLING PATTERNS (Flyway/Alembic SQL)")
-    print("=" * 60)
+def test_complete_schema(s):
+    s.section("COMPLETE E-COMMERCE SCHEMA")
+    s.fetch("DROP SCHEMA IF EXISTS ch5_shop CASCADE;")
 
-    execute_with_retry(cur, conn, "SET search_path TO ch5_test;")
+    s.sub("Create every table and index (one DDL statement per transaction)")
+    jobs = []
+    for stmt in SHOP_SCHEMA:
+        ok, msg = run_sql(s.cur, s.conn, stmt)
+        s.check(" ".join(stmt.split())[:55], ok, msg)
+        if ok and s.cur.description:
+            jobs.append(s.cur.fetchall())
+    s.check("All index builds succeed", all(s.wait_for(j)[1] for j in jobs))
 
-    # Flyway-style single-statement migrations
-    print("\n  --- Flyway-style single-statement migrations ---")
-    flyway = [
-        ("V001: CREATE TABLE (idempotent)", """
-            CREATE TABLE IF NOT EXISTS ch5_test.flyway_orders (
-                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-                customer_id UUID NOT NULL,
-                total NUMERIC(10,2),
-                created_at TIMESTAMPTZ DEFAULT now()
-            );"""),
-        ("V002: CREATE INDEX ASYNC", """
-            CREATE INDEX ASYNC idx_flyway_orders_customer
-                ON ch5_test.flyway_orders (customer_id);"""),
-    ]
-    p1, f1 = run_tests(cur, conn, flyway, expected_pass=True)
+    s.sub("End-to-end DML and constraint behavior")
+    cid = s.fetch("""INSERT INTO ch5_shop.customers (email, name)
+                     VALUES ('Leslie@Example.com', 'Leslie') RETURNING id;""")[0]["id"]
+    pid = s.fetch("""INSERT INTO ch5_shop.products (sku, name, price)
+                     VALUES ('WDG-001', 'Widget', 9.99) RETURNING id;""")[0]["id"]
+    oid = s.fetch("""INSERT INTO ch5_shop.orders (customer_id, total)
+                     VALUES (%s, 19.98) RETURNING id;""", (cid,))[0]["id"]
+    s.tests([
+        ("Insert order item", f"""
+            INSERT INTO ch5_shop.order_items VALUES ('{oid}', 1, '{pid}', 2, 9.99);"""),
+        ("Insert order event with jsonb payload", f"""
+            INSERT INTO ch5_shop.order_events (order_id, event_type, payload)
+            VALUES ('{oid}', 'created', '{{"source": "web"}}');"""),
+    ], expected_pass=True)
+    s.tests([
+        ("Duplicate email, different case", """
+            INSERT INTO ch5_shop.customers (email, name) VALUES ('leslie@example.com', 'Dup');"""),
+        ("Order item with quantity 0", f"""
+            INSERT INTO ch5_shop.order_items VALUES ('{oid}', 2, '{pid}', 0, 9.99);"""),
+        ("Order for a missing customer", f"""
+            INSERT INTO ch5_shop.orders (customer_id) VALUES ('{uuid.uuid4()}');"""),
+        ("Delete a product that is still referenced", f"""
+            DELETE FROM ch5_shop.products WHERE id = '{pid}';"""),
+    ], expected_pass=False)
 
-    return p1, f1
+    s.fetch("ANALYZE ch5_shop.orders;")
+    s.expect_plan("Open-orders dashboard uses the partial covering index",
+                  "SELECT id, customer_id, total FROM ch5_shop.orders "
+                  "WHERE status IN ('pending', 'processing') AND created_at > now() - interval '1 day'",
+                  "idx_orders_open")
+    s.tests([("Delete order cascades to its items", f"""
+        DELETE FROM ch5_shop.orders WHERE id = '{oid}';""")], expected_pass=True)
+    left = s.fetch("SELECT count(*) AS n FROM ch5_shop.order_items;")[0]["n"]
+    s.check("Cascade removed the order items", left == 0, f"{left} items remain")
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Test all Chapter 5 code examples against a live DSQL cluster"
-    )
-    parser.add_argument("--cluster-id", required=True,
-                        help="DSQL cluster ID (create with create_cluster.py)")
+    parser = argparse.ArgumentParser(description="Test all Chapter 5 code examples against a live DSQL cluster")
+    parser.add_argument("--cluster-id", required=True, help="DSQL cluster ID (create with create_cluster.py)")
     parser.add_argument("--region", default="us-east-1")
     args = parser.parse_args()
 
@@ -702,65 +474,33 @@ def main():
     conn.autocommit = True
     cur = conn.cursor()
 
-    # Print version info
     cur.execute("SELECT version();")
     print(f"DSQL Version: {cur.fetchone()['version']}")
-    print(f"Chapter: 5 — Schema Design for DSQL")
-    print()
+    print("Chapter: 5 — Schema Design for DSQL")
 
-    # Setup: clean schema (with OCC retry — fresh clusters can conflict on catalog)
-    execute_with_retry(cur, conn, "DROP SCHEMA IF EXISTS ch5_test CASCADE;")
-    execute_with_retry(cur, conn, "CREATE SCHEMA ch5_test;")
-    execute_with_retry(cur, conn, "SET search_path TO ch5_test;")
+    s = Suite(cur, conn)
+    s.fetch(f"DROP SCHEMA IF EXISTS {SCHEMA} CASCADE;")
+    s.fetch(f"CREATE SCHEMA {SCHEMA};")
+    s.fetch(f"SET search_path TO {SCHEMA};")
 
-    total_pass = 0
-    total_fail = 0
+    test_primary_keys(s)
+    test_indexes(s)
+    test_referential_integrity(s)
+    test_migrations(s)
+    test_complete_schema(s)
 
-    # Run all test sections
-    p, f = test_primary_key_strategy(cur, conn)
-    total_pass += p
-    total_fail += f
+    s.section("CLEANUP")
+    drop_schema(cur, conn, SCHEMA)
+    drop_schema(cur, conn, "ch5_shop")
 
-    p, f = test_index_design(cur, conn)
-    total_pass += p
-    total_fail += f
-
-    p, f = test_referential_integrity_patterns(cur, conn)
-    total_pass += p
-    total_fail += f
-
-    p, f = test_schema_migrations(cur, conn)
-    total_pass += p
-    total_fail += f
-
-    p, f = test_flyway_alembic_patterns(cur, conn)
-    total_pass += p
-    total_fail += f
-
-    p, f = test_complete_schema(cur, conn)
-    total_pass += p
-    total_fail += f
-
-    # Cleanup
-    print("\n" + "=" * 60)
-    print("CLEANUP")
-    print("=" * 60)
-    execute_with_retry(cur, conn, "DROP SCHEMA IF EXISTS ch5_test CASCADE;")
-    print("  Dropped ch5_test schema")
-    execute_with_retry(cur, conn, "DROP SCHEMA IF EXISTS ch5_ecom CASCADE;")
-    print("  Dropped ch5_ecom schema")
-
-    # Summary
-    print("\n" + "=" * 60)
-    print("SUMMARY")
-    print("=" * 60)
-    print(f"  Total tests: {total_pass + total_fail}")
-    print(f"  Passed:      {total_pass}")
-    print(f"  Failed:      {total_fail}")
-    if total_fail == 0:
+    s.section("SUMMARY")
+    print(f"  Total tests: {s.passed + s.failed}")
+    print(f"  As expected: {s.passed}")
+    print(f"  Unexpected:  {s.failed}")
+    if s.failed == 0:
         print("\n  ✓ All Chapter 5 code examples behaving as expected")
     else:
-        print(f"\n  ⚠️  {total_fail} UNEXPECTED RESULTS — review above")
+        print(f"\n  ⚠️  {s.failed} UNEXPECTED RESULTS — review above")
 
     cur.close()
     conn.close()

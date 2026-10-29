@@ -21,11 +21,9 @@ def delete_cluster(client, cluster_id, region):
     if cluster.get("deletionProtectionEnabled"):
         print(f"  Disabling deletion protection on {cluster_id}...")
         client.update_cluster(identifier=cluster_id, deletionProtectionEnabled=False)
-        # Wait for update to complete
-        while True:
-            s = client.get_cluster(identifier=cluster_id)["status"]
-            if s == "ACTIVE":
-                break
+        # Wait for the update to finish. An IDLE or INACTIVE cluster stays in
+        # that state through an update, so wait for "not UPDATING", not ACTIVE.
+        while client.get_cluster(identifier=cluster_id)["status"] == "UPDATING":
             time.sleep(3)
 
     print(f"  Deleting cluster {cluster_id} in {region}...")

@@ -12,7 +12,7 @@
 | `single-region.yaml` | Single-region DSQL cluster |
 | `multi-region.yaml` | Multi-region cluster (deploy once per region, then peer) |
 | `iam-roles.yaml` | App runtime + migration IAM roles |
-| `privatelink.yaml` | VPC + DSQL cluster + VPC endpoint |
+| `privatelink.yaml` | VPC + DSQL cluster + VPC endpoint + a resource-based policy that blocks connections from outside the VPC |
 
 ## 1. Single-Region Cluster
 
@@ -57,7 +57,7 @@ aws cloudformation deploy \
   --region us-east-1
 ```
 
-This is why the chapter notes that multi-region in CloudFormation is more cumbersome than Terraform.
+This is why the chapter notes that multi-region in CloudFormation takes two passes, while Terraform's `aws_dsql_cluster_peering` resource does it in one apply. Note that the ARN attribute on `AWS::DSQL::Cluster` is `ResourceArn`, not `Arn`.
 
 ## 3. IAM Roles
 
@@ -84,6 +84,8 @@ aws cloudformation deploy \
   --stack-name dsql-book-privatelink \
   --region us-east-1
 ```
+
+Inside the VPC, connect to the `PrivateLinkEndpoint` output (`<cluster-id>.<service-identifier>.<region>.on.aws`) and generate the auth token for that hostname. The stack's `PolicyDocument` denies connections that don't come through the VPC, so you can't connect from outside it.
 
 ## View Outputs (any stack)
 

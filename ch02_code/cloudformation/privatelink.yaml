@@ -43,6 +43,21 @@ Resources:
     Type: AWS::DSQL::Cluster
     Properties:
       DeletionProtectionEnabled: false
+      # A VPC endpoint doesn't turn off the public endpoint. This policy does:
+      # connections that don't arrive through this VPC are denied. You won't be
+      # able to connect from outside the VPC after the stack is created.
+      PolicyDocument: !Sub |
+        {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Sid": "DenyConnectionsFromOutsideVPC",
+            "Effect": "Deny",
+            "Principal": {"AWS": "*"},
+            "Action": ["dsql:DbConnect", "dsql:DbConnectAdmin"],
+            "Resource": "*",
+            "Condition": {"StringNotEquals": {"aws:SourceVpc": "${VPC}"}}
+          }]
+        }
       Tags:
         - Key: Name
           Value: dsql-book-privatelink
@@ -77,10 +92,17 @@ Resources:
       PrivateDnsEnabled: true
 
 Outputs:
-  ClusterEndpoint:
-    Value: !Sub '${DSQLCluster.Identifier}.dsql.${AWS::Region}.on.aws'
-    Description: Same endpoint works via public internet or PrivateLink
+  PublicEndpoint:
+    Value: !GetAtt DSQLCluster.Endpoint
+  PrivateLinkEndpoint:
+    Description: Hostname to use from inside the VPC (generate the auth token for this hostname too)
+    Value: !Join
+      - '.'
+      - - !Ref DSQLCluster
+        - !Select [3, !Split ['.', !GetAtt DSQLCluster.VpcEndpointServiceName]]
+        - !Ref AWS::Region
+        - on.aws
+  VpcEndpointServiceName:
+    Value: !GetAtt DSQLCluster.VpcEndpointServiceName
   VpcEndpointId:
     Value: !Ref DSQLEndpoint
-  Note:
-    Value: Applications in this VPC connect using the same cluster endpoint. Traffic routes through PrivateLink automatically.

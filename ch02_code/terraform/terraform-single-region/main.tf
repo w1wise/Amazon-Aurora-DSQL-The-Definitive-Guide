@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 5.0"
+      version = ">= 6.0"
     }
   }
 }
@@ -32,7 +32,6 @@ resource "aws_dsql_cluster" "main" {
   }
 }
 
-# Construct the endpoint from the identifier
 output "cluster_id" {
   value = aws_dsql_cluster.main.identifier
 }
@@ -41,6 +40,7 @@ output "cluster_arn" {
   value = aws_dsql_cluster.main.arn
 }
 
+# The Terraform resource doesn't export the endpoint, so build it from the identifier
 output "cluster_endpoint" {
   value = "${aws_dsql_cluster.main.identifier}.dsql.${var.region}.on.aws"
 }

@@ -1,0 +1,24 @@
+{
+  "name": "dsql-book-ch08",
+  "version": "1.0.0",
+  "description": "Amazon Aurora DSQL: The Definitive Guide, Chapter 8 connection pool example",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "pool": "tsx pool.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@aws/aurora-dsql-node-postgres-connector": "^0.1.9",
+    "@aws-sdk/credential-providers": "^3.600.0",
+    "@aws-sdk/dsql-signer": "^3.600.0",
+    "pg": "^8.16.3",
+    "tsx": "^4.19.0",
+    "pg-connection-string": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "typescript": "^5.6.0"
+  }
+}
