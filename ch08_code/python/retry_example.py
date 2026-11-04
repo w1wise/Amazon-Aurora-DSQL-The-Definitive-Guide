@@ -14,6 +14,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
+from psycopg_pool import PoolTimeout
 
 from dsql_helper import base_parser
 from pool_example import make_pool
@@ -35,6 +36,8 @@ def run_with_retries(pool, work, max_attempts=MAX_ATTEMPTS):
                     return work(conn)
         except psycopg.errors.SerializationFailure:
             pass                          # OCC conflict (40001): retry
+        except PoolTimeout:
+            raise                         # can't connect: don't retry
         except psycopg.OperationalError:
             pass                          # dropped: the pool replaces it
         except psycopg.errors.InternalError_ as e:
