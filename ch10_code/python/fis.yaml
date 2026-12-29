@@ -1,0 +1,101 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Chapter 10: an AWS FIS experiment that fails connections to one Aurora DSQL
+  cluster, and a role that can inject faults into that cluster only. Deploy it
+  in the same Region as the cluster you want to test.
+
+Parameters:
+  ClusterId:
+    Type: String
+    AllowedPattern: "[a-z0-9]{26}"
+    Description: The DSQL cluster to inject connection failures into
+  Percentage:
+    Type: Number
+    Default: 100
+    MinValue: 1
+    MaxValue: 100
+    Description: The percentage of connection attempts that fail
+  Duration:
+    Type: String
+    Default: PT5M
+    Description: ISO 8601 duration, from PT1M to PT12H
+  StopAlarmArn:
+    Type: String
+    Default: ""
+    Description: >
+      Optional CloudWatch alarm that stops the experiment. Always set this
+      for a cluster that anyone depends on.
+
+Conditions:
+  HasStopAlarm: !Not [!Equals [!Ref StopAlarmArn, ""]]
+
+Resources:
+  ExperimentRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: fis.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub "arn:${AWS::Partition}:fis:${AWS::Region}:${AWS::AccountId}:experiment/*"
+      Policies:
+        - PolicyName: InjectConnectionFailures
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InjectIntoOneCluster
+                Effect: Allow
+                Action: dsql:InjectError
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    dsql:FisActionId: aws:dsql:cluster-connection-failure
+                  ForAllValues:ArnEquals:
+                    dsql:FisTargetArns: !Sub "arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterId}"
+              - Sid: ReadTheCluster
+                Effect: Allow
+                Action: dsql:GetCluster
+                Resource: !Sub "arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterId}"
+              - Sid: ResolveTargets
+                Effect: Allow
+                Action: tag:GetResources
+                Resource: "*"
+
+  ExperimentTemplate:
+    Type: AWS::FIS::ExperimentTemplate
+    Properties:
+      Description: Fail connections to one Aurora DSQL peer cluster
+      RoleArn: !GetAtt ExperimentRole.Arn
+      StopConditions:
+        - !If
+          - HasStopAlarm
+          - Source: aws:cloudwatch:alarm
+            Value: !Ref StopAlarmArn
+          - Source: none
+      Targets:
+        peer:
+          ResourceType: aws:dsql:cluster
+          ResourceArns:
+            - !Sub "arn:${AWS::Partition}:dsql:${AWS::Region}:${AWS::AccountId}:cluster/${ClusterId}"
+          SelectionMode: ALL
+      Actions:
+        failConnections:
+          ActionId: aws:dsql:cluster-connection-failure
+          Parameters:
+            duration: !Ref Duration
+            percentage: !Sub "${Percentage}"
+          Targets:
+            Clusters: peer
+      Tags:
+        Name: dsql-book-ch10
+
+Outputs:
+  ExperimentTemplateId:
+    Value: !Ref ExperimentTemplate

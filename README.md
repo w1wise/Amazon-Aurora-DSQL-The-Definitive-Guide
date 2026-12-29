@@ -27,6 +27,7 @@ Aurora DSQL is AWS's serverless, distributed SQL database with active-active mul
 | [`ch07_code/`](ch07_code/) | **Ch. 7 — Optimistic Concurrency Control in Practice** | The [retry wrapper and examples](ch07_code/python/): a forced OCC conflict, hot-row contention with and without retries, `SELECT ... FOR UPDATE`, idempotency keys, and a sharded counter. |
 | [`ch08_code/`](ch08_code/) | **Ch. 8 — Connection Management and Pooling** | Connection pools in [Python](ch08_code/python/), [Node.js](ch08_code/node/), and [Java](ch08_code/java/), plus a Lambda handler, a retry wrapper for OCC conflicts and dropped connections, a connection storm simulator, and a pool sizing calculator. |
 | [`ch09_code/`](ch09_code/) | **Ch. 9 — Querying and Performance** | [Python experiments](ch09_code/python/) that load a 200,000-row orders table and capture `EXPLAIN ANALYZE VERBOSE` plans and DPU estimates for index designs, filter levels, `LIKE`, OFFSET vs keyset pagination, batched joins, N+1 queries, row estimates, and PL/pgSQL, plus a cluster script that turns on statement statistics. |
+| [`ch10_code/`](ch10_code/) | **Ch. 10 — Multi-Region Architecture Deep Dive** | [Python experiments](ch10_code/python/) for a multi-Region cluster: read and commit latency from each Region, cross-Region consistency, a write conflict between Regions, and the DPU cost of replicated writes, plus an AWS FIS experiment and a traffic shift demo for testing a Regional failure. |
 
 Each chapter folder has its own README with detailed, step-by-step instructions.
 
