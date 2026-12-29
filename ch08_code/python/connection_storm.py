@@ -31,6 +31,28 @@ from dsql_helper import base_parser, endpoint_for
 MAX_ATTEMPTS = 10
 
 
+def raise_open_file_limit(needed: int):
+    """Let this process hold `needed` files open.
+
+    Every connection uses a file descriptor, and many shells allow only 256
+    per process (the macOS default). This changes the limit for this process
+    only, not for your shell or your system.
+    """
+    try:
+        import resource
+    except ImportError:          # Windows has no per-process limit to raise
+        return
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft == resource.RLIM_INFINITY or soft >= needed:
+        return
+    try:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
+    except (ValueError, OSError):
+        raise SystemExit(
+            f"This run needs about {needed} open files, but the limit is {soft}.\n"
+            f"Run 'ulimit -n {needed}' first, or use a smaller --connections value.")
+
+
 def is_rate_exceeded(err: Exception) -> bool:
     # Errors raised during connection startup don't always carry a SQLSTATE,
     # so check the message too.
@@ -45,6 +67,10 @@ def main():
                         help="Clients connecting at the same time")
     parser.add_argument("--mode", choices=["naive", "backoff"], default="naive")
     args = parser.parse_args()
+
+    # One descriptor per connection, plus room for the AWS SDK and DNS lookups
+    # that each concurrent client needs while it connects.
+    raise_open_file_limit(args.connections + args.workers * 4 + 100)
 
     endpoint = endpoint_for(args.cluster_id, args.region)
     opened, lock = [], threading.Lock()

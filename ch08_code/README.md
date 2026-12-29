@@ -72,6 +72,8 @@ python connection_storm.py --cluster-id <cluster-id> --region us-east-1 --mode b
 
 The default of 2,000 connections is well past the burst bucket. If your machine can't open connections fast enough to outrun the 100 per second refill, you'll see few or no rejections; raise `--workers`.
 
+Each open connection uses a file descriptor, and many shells allow only 256 per process. The script raises that limit for itself. If it can't, it tells you to run `ulimit -n` with a higher number or to use a smaller `--connections` value.
+
 ## Step 3: Try the Node example
 
 ```bash
