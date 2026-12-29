@@ -1,0 +1,36 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 2 - One of three clusters in a three-Region DSQL cluster (deploy once in each Region, then update each with all three ARNs)
+
+Parameters:
+  ClusterArns:
+    Type: CommaDelimitedList
+    Description: ARNs of all three clusters, including this one (leave empty on the first deploy)
+    Default: ''
+
+Conditions:
+  HasPeers: !Not [!Equals [!Join ['', !Ref ClusterArns], '']]
+
+Resources:
+  DSQLCluster:
+    Type: AWS::DSQL::Cluster
+    Properties:
+      DeletionProtectionEnabled: false
+      MultiRegionProperties:
+        MultiRegionEnabled: true
+        Clusters: !If
+          - HasPeers
+          - !Ref ClusterArns
+          - !Ref AWS::NoValue
+      Tags:
+        - Key: Name
+          Value: dsql-book-three-region
+        - Key: ManagedBy
+          Value: cloudformation
+
+Outputs:
+  ClusterId:
+    Value: !GetAtt DSQLCluster.Identifier
+  ClusterArn:
+    Value: !GetAtt DSQLCluster.ResourceArn
+  ClusterEndpoint:
+    Value: !GetAtt DSQLCluster.Endpoint

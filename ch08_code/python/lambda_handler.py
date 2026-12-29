@@ -32,7 +32,7 @@ _opened_at = 0.0
 def _connect_with_backoff():
     for attempt in range(MAX_CONNECT_ATTEMPTS):
         try:
-            # autocommit: conn.transaction() issues BEGIN, never SAVEPOINT
+            # autocommit: conn.transaction() is a real BEGIN/COMMIT
             return dsql.connect(host=ENDPOINT, user=USER, autocommit=True)
         except psycopg.OperationalError:
             if attempt == MAX_CONNECT_ATTEMPTS - 1:

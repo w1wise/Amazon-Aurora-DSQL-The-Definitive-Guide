@@ -11,6 +11,8 @@ BEGIN ISOLATION LEVEL ... would never reach DSQL as transaction openers.
 """
 import argparse
 
+import psycopg2
+
 from dsql_helper import connect, drop_schema, error_message, report
 
 SCHEMA = "ch4_txn"
@@ -18,15 +20,34 @@ ROW1 = "a0000000-0000-0000-0000-000000000001"
 ROW2 = "a0000000-0000-0000-0000-000000000002"
 
 
+def must_fail(sqlstate, sql):
+    """Mark a statement that has to fail with this SQLSTATE."""
+    return (sqlstate, sql)
+
+
+def expect_error(cur, sqlstate, sql):
+    try:
+        cur.execute(sql)
+    except psycopg2.Error as e:
+        if e.pgcode != sqlstate:
+            raise
+    else:
+        raise AssertionError(f"expected SQLSTATE {sqlstate}, but it succeeded: {sql[:60]}")
+
+
 def run_txn(cur, conn, statements):
     """Run statements in order and return (success, message).
 
     Each test supplies its own BEGIN and COMMIT. On error, roll back any
-    open transaction so the next test starts clean.
+    open transaction so the next test starts clean. A statement wrapped in
+    must_fail() has to raise an error, and the test carries on after it.
     """
     try:
         for sql in statements:
-            cur.execute(sql)
+            if isinstance(sql, tuple):
+                expect_error(cur, *sql)
+            else:
+                cur.execute(sql)
         return True, "accepted"
     except Exception as e:
         msg = error_message(e)
@@ -154,6 +175,43 @@ def main():
         total_fail += 1
 
     # =========================================================================
+    section("SAVEPOINTS — SUPPORTED (expected to succeed)")
+    # =========================================================================
+    def ins(val):
+        return f"INSERT INTO ch4_txn.test_table (val) VALUES ('{val}')"
+
+    dup = f"INSERT INTO ch4_txn.test_table (id, val) VALUES ('{ROW1}', 'sp_dup')"
+    run([
+        ("SAVEPOINT", ["BEGIN", ins("sp_keep"), "SAVEPOINT sp1", ins("sp_keep"), "COMMIT"]),
+        ("ROLLBACK TO SAVEPOINT", [
+            "BEGIN", ins("sp_keep"), "SAVEPOINT sp1", ins("sp_undone"),
+            "ROLLBACK TO SAVEPOINT sp1", "COMMIT"]),
+        ("RELEASE SAVEPOINT", [
+            "BEGIN", "SAVEPOINT sp1", ins("sp_keep"), "RELEASE SAVEPOINT sp1", "COMMIT"]),
+        ("Nested savepoints", [
+            "BEGIN", "SAVEPOINT sp1", ins("sp_keep"), "SAVEPOINT sp2", ins("sp_undone"),
+            "ROLLBACK TO SAVEPOINT sp2", "RELEASE SAVEPOINT sp1", "COMMIT"]),
+        ("Recover from a unique violation", [
+            "BEGIN", "SAVEPOINT sp1", must_fail("23505", dup),
+            "ROLLBACK TO SAVEPOINT sp1", ins("sp_keep"), "COMMIT"]),
+        ("Undo DDL, then run DML in the same txn", [
+            "BEGIN", "SAVEPOINT sp1", "CREATE TABLE ch4_txn.undone_ddl (id int PRIMARY KEY)",
+            "ROLLBACK TO SAVEPOINT sp1", ins("sp_keep"), "COMMIT"]),
+    ], expected_pass=True)
+
+    # The six tests insert seven rows to keep and two to undo
+    cur.execute("""SELECT count(*) FILTER (WHERE val = 'sp_keep') AS kept,
+                          count(*) FILTER (WHERE val = 'sp_undone') AS undone
+                   FROM ch4_txn.test_table;""")
+    row = cur.fetchone()
+    if report("Savepoints kept and undid the right rows", row["kept"] == 7 and row["undone"] == 0,
+              f"kept {row['kept']} (want 7), undone rows left {row['undone']} (want 0)",
+              expected_pass=True):
+        total_pass += 1
+    else:
+        total_fail += 1
+
+    # =========================================================================
     section("DSQL-SPECIFIC CONSTRAINTS — UNSUPPORTED (expected to fail)")
     # =========================================================================
     run([
@@ -198,11 +256,8 @@ def main():
     section("TRANSACTION FEATURES — UNSUPPORTED (expected to fail)")
     # =========================================================================
     run([
-        ("SAVEPOINT", [
-            "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('before_sp')", "SAVEPOINT sp1"]),
-        ("ROLLBACK TO SAVEPOINT", [
-            "BEGIN", "ROLLBACK TO SAVEPOINT sp1"]),
-        ("RELEASE SAVEPOINT", ["BEGIN", "RELEASE SAVEPOINT sp1"]),
+        ("DECLARE CURSOR", [
+            "BEGIN", "DECLARE cur1 CURSOR FOR SELECT * FROM ch4_txn.test_table"]),
         ("COMMIT AND CHAIN", ["BEGIN", upd1, "COMMIT AND CHAIN"]),
         ("ROLLBACK AND CHAIN", [
             "BEGIN", "INSERT INTO ch4_txn.test_table (val) VALUES ('chain_rb')", "ROLLBACK AND CHAIN"]),
@@ -232,12 +287,18 @@ def main():
     # =========================================================================
     section("TRANSACTION SIZE LIMITS (3,000 rows per transaction)")
     # =========================================================================
-    def bulk(n):
+    def bulk_insert(n):
         values = ",".join(f"('bulk', {i})" for i in range(n))
-        return ["BEGIN", f"INSERT INTO ch4_txn.test_table (val, num) VALUES {values}", "COMMIT"]
+        return f"INSERT INTO ch4_txn.test_table (val, num) VALUES {values}"
+
+    def bulk(n):
+        return ["BEGIN", bulk_insert(n), "COMMIT"]
 
     run([("1,000 rows in one transaction", bulk(1000)),
-         ("3,000 rows in one transaction", bulk(3000))], expected_pass=True)
+         ("3,000 rows in one transaction", bulk(3000)),
+         ("Rolled-back rows don't count toward 3,000", [
+             "BEGIN", "SAVEPOINT sp1", bulk_insert(2000),
+             "ROLLBACK TO SAVEPOINT sp1", bulk_insert(2000), "COMMIT"])], expected_pass=True)
     run([("3,001 rows in one transaction", bulk(3001))], expected_pass=False)
 
     # =========================================================================

@@ -96,4 +96,4 @@ python delete_cluster.py --cluster-id <cluster-id> --region us-east-1
 
 ## A note on psycopg and savepoints
 
-The Python examples open every connection with `autocommit=True`. In psycopg's default mode, a `conn.transaction()` block opened while a transaction is already in progress becomes a `SAVEPOINT`, and DSQL doesn't support savepoints (Chapter 4). With autocommit on, each `conn.transaction()` block issues a plain `BEGIN` and `COMMIT`, which is exactly what you want on DSQL.
+The Python examples open every connection with `autocommit=True`. In psycopg's default mode, a `conn.transaction()` block opened while a transaction is already in progress becomes a `SAVEPOINT`. DSQL has supported savepoints since December 2026 (Chapter 4), but a savepoint doesn't commit anything when the block ends, so your work stays uncommitted until the outer transaction does. With autocommit on, the outermost `conn.transaction()` block issues a real `BEGIN` and `COMMIT`, which is what the retry wrapper needs.

@@ -20,12 +20,13 @@ Aurora DSQL is AWS's serverless, distributed SQL database with active-active mul
 
 | Folder | Chapter | Contents |
 |--------|---------|----------|
-| [`ch02_code/`](ch02_code/) | **Ch. 2 — Creating and Configuring DSQL Clusters** | Cluster provisioning and connection examples in three flavors: [Python](ch02_code/python/), [Terraform](ch02_code/terraform/), and [CloudFormation](ch02_code/cloudformation/). Covers single-region, multi-region, custom IAM roles, and PrivateLink. |
-| [`ch04_code/`](ch04_code/) | **Ch. 4 — PostgreSQL Compatibility** | A ~535-test [Python suite](ch04_code/python/) that probes DSQL against the PostgreSQL 16 feature set (data types, foreign keys, DDL/DML, extensions, permissions, transactions, catalogs), plus the application-level referential integrity and transactional outbox patterns. |
+| [`ch02_code/`](ch02_code/) | **Ch. 2 — Creating and Configuring DSQL Clusters** | Cluster provisioning and connection examples in three flavors: [Python](ch02_code/python/), [Terraform](ch02_code/terraform/), and [CloudFormation](ch02_code/cloudformation/). Covers single-region, multi-region (two Regions plus a witness, or three Regions), custom IAM roles, and PrivateLink. |
+| [`ch04_code/`](ch04_code/) | **Ch. 4 — PostgreSQL Compatibility** | A ~575-test [Python suite](ch04_code/python/) that probes DSQL against the PostgreSQL 16 feature set (data types, foreign keys, DDL/DML, extensions, permissions, transactions, catalogs), plus the application-level referential integrity and transactional outbox patterns. |
 | [`ch05_code/`](ch05_code/) | **Ch. 5 — Schema Design** | [Python examples](ch05_code/python/) for schema design on DSQL, with a simple create-cluster → run-tests → delete-cluster workflow. |
 | [`ch06_code/`](ch06_code/) | **Ch. 6 — Isolation, Consistency, and Concurrency** | [Python probes](ch06_code/python/) that verify DSQL's fixed isolation level (every `SERIALIZABLE` request is rejected), demonstrate write skew, and show the snapshot is taken at `BEGIN`. |
 | [`ch07_code/`](ch07_code/) | **Ch. 7 — Optimistic Concurrency Control in Practice** | The [retry wrapper and examples](ch07_code/python/): a forced OCC conflict, hot-row contention with and without retries, `SELECT ... FOR UPDATE`, idempotency keys, and a sharded counter. |
 | [`ch08_code/`](ch08_code/) | **Ch. 8 — Connection Management and Pooling** | Connection pools in [Python](ch08_code/python/), [Node.js](ch08_code/node/), and [Java](ch08_code/java/), plus a Lambda handler, a retry wrapper for OCC conflicts and dropped connections, a connection storm simulator, and a pool sizing calculator. |
+| [`ch09_code/`](ch09_code/) | **Ch. 9 — Querying and Performance** | [Python experiments](ch09_code/python/) that load a 200,000-row orders table and capture `EXPLAIN ANALYZE VERBOSE` plans and DPU estimates for index designs, filter levels, `LIKE`, OFFSET vs keyset pagination, batched joins, N+1 queries, row estimates, and PL/pgSQL, plus a cluster script that turns on statement statistics. |
 
 Each chapter folder has its own README with detailed, step-by-step instructions.
 

@@ -20,8 +20,9 @@ Ensure your AWS credentials are valid (`aws sts get-caller-identity`).
 | 4 | `setup_custom_role.py` | Creates schema, role, grants permissions, maps IAM identity |
 | 5 | `connect_custom_role.py` | Connects as the custom role (not admin) |
 | 6 | `create_multi_region_cluster.py` | Creates two clusters, peers them, polls until ACTIVE |
-| 7 | `verify_multi_region.py` | Writes to cluster 1, reads from cluster 2 |
-| 8 | `cleanup.py` | Deletes all clusters created by these scripts |
+| 7 | `create_three_region_cluster.py` | Creates a cluster in each of three Regions (no witness), peers them, polls until ACTIVE |
+| 8 | `verify_multi_region.py` | Writes to cluster 1, reads from cluster 2 (works with any two peers) |
+| 9 | `cleanup.py` | Deletes all clusters created by these scripts |
 
 ## Common arguments
 

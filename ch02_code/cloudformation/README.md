@@ -11,6 +11,7 @@
 |---|---|
 | `single-region.yaml` | Single-region DSQL cluster |
 | `multi-region.yaml` | Multi-region cluster (deploy once per region, then peer) |
+| `three-region.yaml` | Three-Region cluster with no witness (deploy once per Region, then peer) |
 | `iam-roles.yaml` | App runtime + migration IAM roles |
 | `privatelink.yaml` | VPC + DSQL cluster + VPC endpoint + a resource-based policy that blocks connections from outside the VPC |
 
@@ -59,6 +60,34 @@ aws cloudformation deploy \
 
 This is why the chapter notes that multi-region in CloudFormation takes two passes, while Terraform's `aws_dsql_cluster_peering` resource does it in one apply. Note that the ARN attribute on `AWS::DSQL::Cluster` is `ResourceArn`, not `Arn`.
 
+### Three Regions, no witness
+
+A three-Region cluster also takes two passes. The first creates a cluster in each Region with `MultiRegionEnabled: true`. The second gives every cluster the same list of all three ARNs, including its own:
+
+```bash
+# Pass 1: create a cluster in each Region
+for region in us-east-1 us-east-2 us-west-2; do
+  aws cloudformation deploy --template-file three-region.yaml \
+    --stack-name dsql-book-3r --region $region
+done
+
+# Collect the three ARNs into a comma-separated list
+arn() {
+  aws cloudformation describe-stacks --stack-name dsql-book-3r --region $1 \
+    --query 'Stacks[0].Outputs[?OutputKey==`ClusterArn`].OutputValue' --output text
+}
+ARNS="$(arn us-east-1),$(arn us-east-2),$(arn us-west-2)"
+
+# Pass 2: peer them
+for region in us-east-1 us-east-2 us-west-2; do
+  aws cloudformation deploy --template-file three-region.yaml \
+    --stack-name dsql-book-3r --region $region \
+    --parameter-overrides "ClusterArns=$ARNS"
+done
+```
+
+A cluster you never peer stays in `PENDING_SETUP` and counts against your multi-Region quota until you delete it.
+
 ## 3. IAM Roles
 
 > **Note:** This template creates IAM roles, which requires `iam:CreateRole` permissions. Use `--capabilities CAPABILITY_NAMED_IAM` as shown below. If your current role doesn't have IAM permissions, treat this as a reference example.
@@ -103,6 +132,9 @@ aws cloudformation describe-stacks \
 # Delete in reverse order of dependencies
 aws cloudformation delete-stack --stack-name dsql-book-privatelink --region us-east-1
 aws cloudformation delete-stack --stack-name dsql-book-iam --region us-east-1
+for region in us-east-1 us-east-2 us-west-2; do
+  aws cloudformation delete-stack --stack-name dsql-book-3r --region $region
+done
 aws cloudformation delete-stack --stack-name dsql-book-mr --region us-east-2
 aws cloudformation delete-stack --stack-name dsql-book-mr --region us-east-1
 aws cloudformation delete-stack --stack-name dsql-book-single --region us-east-1

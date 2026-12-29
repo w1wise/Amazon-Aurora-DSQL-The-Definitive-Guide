@@ -95,10 +95,17 @@ def main():
         ("jsonb", "jsonb", "'{\"key\": \"value\"}'"),
         ("numeric(1000,500)", "numeric(1000,500)", "1.5"),
         ("oid", "oid", "1"),
+        # Network addresses
+        ("inet", "inet", "'192.168.1.1'"),
+        ("inet (IPv6)", "inet", "'2001:db8::5'"),
+        ("cidr", "cidr", "'192.168.1.0/24'"),
+        ("macaddr", "macaddr", "'08:00:2b:01:02:03'"),
+        ("macaddr8", "macaddr8", "'08:00:2b:01:02:03:04:05'"),
     ]
 
     # =========================================================================
-    # QUERY RUNTIME TYPES (work in expressions, NOT as column types)
+    # QUERY RUNTIME TYPES AND EXPRESSIONS
+    # Arrays work in expressions but NOT as column types.
     # =========================================================================
     runtime_types = [
         ("array (integer)", "SELECT ARRAY[1,2,3] AS val;"),
@@ -108,8 +115,6 @@ def main():
         ("multi-dimensional array", "SELECT ARRAY[[1,2],[3,4]] AS val;"),
         ("string_to_array", "SELECT string_to_array('a,b,c', ',') AS val;"),
         ("array_agg", "SELECT array_agg(x) AS val FROM generate_series(1,3) x;"),
-        ("inet", "SELECT '192.168.1.1'::inet AS val;"),
-        ("inet subnet", "SELECT '192.168.1.0/24'::inet AS val;"),
         ("inet operations", "SELECT '192.168.1.1'::inet << '192.168.0.0/16'::inet AS val;"),
         ("jsonb cast", "SELECT '{\"key\": \"value\"}'::jsonb AS val;"),
         ("jsonb containment", "SELECT '{\"a\":1,\"b\":2}'::jsonb @> '{\"a\":1}'::jsonb AS val;"),
@@ -123,7 +128,6 @@ def main():
         ("text[]", "text[]", "ARRAY['a','b','c']"),
         ("boolean[]", "boolean[]", "ARRAY[true,false]"),
         ("uuid[]", "uuid[]", "ARRAY[gen_random_uuid()]"),
-        ("inet", "inet", "'192.168.1.1'"),
     ]
 
     # =========================================================================
@@ -135,9 +139,6 @@ def main():
         ("serial", "serial", "DEFAULT"),
         ("bigserial", "bigserial", "DEFAULT"),
         ("smallserial", "smallserial", "DEFAULT"),
-        ("cidr", "cidr", "'192.168.1.0/24'"),
-        ("macaddr", "macaddr", "'08:00:2b:01:02:03'"),
-        ("macaddr8", "macaddr8", "'08:00:2b:01:02:03:04:05'"),
         ("bit(8)", "bit(8)", "B'10101010'"),
         ("bit varying(8)", "bit varying(8)", "B'101'"),
         ("point", "point", "'(1,2)'"),
@@ -177,7 +178,7 @@ def main():
     # --- Run query runtime type tests ---
     print()
     print("=" * 60)
-    print("QUERY RUNTIME TYPES (work in expressions, not as columns)")
+    print("QUERY RUNTIME TYPES AND EXPRESSIONS (expected to succeed)")
     print("=" * 60)
     runtime_pass = 0
     runtime_fail = 0
@@ -269,8 +270,10 @@ def main():
     print("INDEX SUPPORT BY TYPE")
     print("=" * 60)
     cur.execute("""CREATE TABLE idx_types (id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-        n numeric(10,2), j jsonb, js json, b bytea, iv interval, tz timetz);""")
-    for col, expect in [("n", True), ("j", False), ("js", False), ("b", False), ("iv", False), ("tz", False)]:
+        n numeric(10,2), ip inet, net cidr, mac macaddr, mac8 macaddr8,
+        j jsonb, js json, b bytea, iv interval, tz timetz);""")
+    for col, expect in [("n", True), ("ip", True), ("net", True), ("mac", True), ("mac8", True),
+                        ("j", False), ("js", False), ("b", False), ("iv", False), ("tz", False)]:
         try:
             cur.execute(f"CREATE INDEX ASYNC idx_types_{col} ON idx_types ({col});")
             ok, msg = True, "indexable"

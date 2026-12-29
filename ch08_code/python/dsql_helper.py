@@ -29,8 +29,8 @@ def connect(cluster_id: str, region: str, user: str = "admin"):
 
     Autocommit matters on DSQL: in psycopg's default mode, a conn.transaction()
     block opened while a transaction is already in progress becomes a SAVEPOINT,
-    and DSQL doesn't support savepoints. With autocommit on, every
-    conn.transaction() block issues a plain BEGIN.
+    which doesn't commit anything when the block ends. With autocommit on, the
+    outermost conn.transaction() block is a real BEGIN and COMMIT.
     """
     return dsql.connect(
         host=endpoint_for(cluster_id, region), region=region, user=user, autocommit=True

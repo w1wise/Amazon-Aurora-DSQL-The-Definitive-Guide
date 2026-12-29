@@ -61,9 +61,11 @@ def main():
         id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
         user_id uuid, total numeric(10,2)
     );""")
-    # A SQL function that the trigger tests can legitimately reference
-    cur.execute("""CREATE FUNCTION ch4_compat.noop_fn() RETURNS bigint
-        LANGUAGE SQL AS $$ SELECT 1::bigint; $$;""")
+    # Objects that the trigger tests reference
+    cur.execute("""CREATE TABLE ch4_compat.orders_audit (
+        id uuid DEFAULT gen_random_uuid() PRIMARY KEY,
+        order_id uuid, op text, changed_at timestamptz DEFAULT now()
+    );""")
 
     # =========================================================================
     section("DDL — SUPPORTED (expected to succeed)")
@@ -203,13 +205,142 @@ def main():
                 first_name text, last_name text,
                 full_name text GENERATED ALWAYS AS (first_name || ' ' || last_name) STORED
             );"""),
-        # Accepted as no-ops: DSQL has no triggers to enable or disable
-        ("ALTER TABLE DISABLE TRIGGER (no-op)", """
-            ALTER TABLE ch4_compat.products DISABLE TRIGGER ALL;"""),
-        ("ALTER TABLE ENABLE TRIGGER (no-op)", """
-            ALTER TABLE ch4_compat.products ENABLE TRIGGER ALL;"""),
     ]
     run(supported_ddl, expected_pass=True)
+
+    # =========================================================================
+    section("PL/pgSQL — SUPPORTED (expected to succeed)")
+    # =========================================================================
+
+    supported_plpgsql = [
+        ("CREATE FUNCTION (PL/pgSQL)", """
+            CREATE FUNCTION ch4_compat.greet(n text)
+            RETURNS text LANGUAGE plpgsql AS $$
+            BEGIN RETURN 'Hello, ' || n; END; $$;"""),
+        ("SELECT a PL/pgSQL function", """
+            SELECT ch4_compat.greet('DSQL');"""),
+        ("CREATE PROCEDURE (PL/pgSQL)", """
+            CREATE PROCEDURE ch4_compat.add_order(p_total numeric)
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO ch4_compat.orders (total) VALUES (p_total);
+            END; $$;"""),
+        ("CALL procedure", """
+            CALL ch4_compat.add_order(12.50);"""),
+        ("CREATE PROCEDURE with COMMIT inside", """
+            CREATE PROCEDURE ch4_compat.add_two_orders()
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO ch4_compat.orders (total) VALUES (1);
+                COMMIT;
+                INSERT INTO ch4_compat.orders (total) VALUES (2);
+            END; $$;"""),
+        ("CALL procedure with COMMIT inside", """
+            CALL ch4_compat.add_two_orders();"""),
+        ("DO (anonymous block)", """
+            DO $$ BEGIN RAISE NOTICE 'hello'; END $$;"""),
+        ("DO with a FOR ... IN query loop", """
+            DO $$
+            DECLARE r record;
+            BEGIN
+                FOR r IN SELECT id FROM ch4_compat.orders LOOP
+                    RAISE NOTICE 'order %', r.id;
+                END LOOP;
+            END $$;"""),
+        # Works, although the DSQL docs only describe PL/pgSQL procedures
+        ("CREATE PROCEDURE (LANGUAGE SQL)", """
+            CREATE PROCEDURE ch4_compat.add_free_order()
+            LANGUAGE SQL AS $$ INSERT INTO ch4_compat.orders (total) VALUES (0); $$;"""),
+        ("CALL procedure (LANGUAGE SQL)", """
+            CALL ch4_compat.add_free_order();"""),
+        ("DROP PROCEDURE", """
+            DROP PROCEDURE ch4_compat.add_two_orders;"""),
+    ]
+    run(supported_plpgsql, expected_pass=True)
+
+    # =========================================================================
+    section("TRIGGERS — SUPPORTED (expected to succeed)")
+    # =========================================================================
+
+    supported_triggers = [
+        ("CREATE FUNCTION ... RETURNS trigger", """
+            CREATE FUNCTION ch4_compat.log_order() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO ch4_compat.orders_audit (order_id, op)
+                VALUES (NEW.id, TG_OP);
+                RETURN NEW;
+            END; $$;"""),
+        ("CREATE TRIGGER (AFTER, row level)", """
+            CREATE TRIGGER orders_audit_row AFTER INSERT ON ch4_compat.orders
+            FOR EACH ROW EXECUTE FUNCTION ch4_compat.log_order();"""),
+        ("INSERT that fires the trigger", """
+            INSERT INTO ch4_compat.orders (total) VALUES (42);"""),
+        # Division by zero fails the test if the trigger wrote nothing
+        ("Trigger wrote its audit row", """
+            SELECT 1 / count(*) FROM ch4_compat.orders_audit WHERE op = 'INSERT';"""),
+        ("CREATE TRIGGER (UPDATE OF ... WHEN)", """
+            CREATE TRIGGER orders_audit_total AFTER UPDATE OF total ON ch4_compat.orders
+            FOR EACH ROW WHEN (OLD.total IS DISTINCT FROM NEW.total)
+            EXECUTE FUNCTION ch4_compat.log_order();"""),
+        ("CREATE FUNCTION for a BEFORE trigger", """
+            CREATE FUNCTION ch4_compat.round_total() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                NEW.total := round(NEW.total);
+                RETURN NEW;
+            END; $$;"""),
+        ("CREATE TRIGGER (BEFORE, row level)", """
+            CREATE TRIGGER orders_round BEFORE INSERT ON ch4_compat.orders
+            FOR EACH ROW EXECUTE FUNCTION ch4_compat.round_total();"""),
+        ("CREATE FUNCTION for a statement trigger", """
+            CREATE FUNCTION ch4_compat.log_statement() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO ch4_compat.orders_audit (order_id, op)
+                SELECT id, 'STATEMENT' FROM new_rows;
+                RETURN NULL;
+            END; $$;"""),
+        ("CREATE TRIGGER (statement, transition table)", """
+            CREATE TRIGGER orders_audit_stmt AFTER INSERT ON ch4_compat.orders
+            REFERENCING NEW TABLE AS new_rows
+            FOR EACH STATEMENT EXECUTE FUNCTION ch4_compat.log_statement();"""),
+        ("CREATE VIEW for an INSTEAD OF trigger", """
+            CREATE VIEW ch4_compat.order_view AS
+            SELECT id, total FROM ch4_compat.orders;"""),
+        ("CREATE TRIGGER (INSTEAD OF)", """
+            CREATE TRIGGER order_view_insert INSTEAD OF INSERT ON ch4_compat.order_view
+            FOR EACH ROW EXECUTE FUNCTION ch4_compat.log_order();"""),
+        ("CREATE CONSTRAINT TRIGGER (DEFERRABLE)", """
+            CREATE CONSTRAINT TRIGGER orders_check AFTER INSERT ON ch4_compat.orders
+            DEFERRABLE INITIALLY DEFERRED
+            FOR EACH ROW EXECUTE FUNCTION ch4_compat.log_order();"""),
+        ("CREATE OR REPLACE TRIGGER", """
+            CREATE OR REPLACE TRIGGER orders_audit_row AFTER INSERT ON ch4_compat.orders
+            FOR EACH ROW EXECUTE FUNCTION ch4_compat.log_order();"""),
+        ("ALTER TRIGGER RENAME", """
+            ALTER TRIGGER orders_audit_row ON ch4_compat.orders RENAME TO orders_history;"""),
+        ("COMMENT ON TRIGGER", """
+            COMMENT ON TRIGGER orders_history ON ch4_compat.orders IS 'Audit trail';"""),
+        ("ALTER TABLE DISABLE TRIGGER (one)", """
+            ALTER TABLE ch4_compat.orders DISABLE TRIGGER orders_history;"""),
+        ("ALTER TABLE ENABLE TRIGGER USER", """
+            ALTER TABLE ch4_compat.orders ENABLE TRIGGER USER;"""),
+        ("ALTER TABLE ENABLE TRIGGER ALL (no foreign keys)", """
+            ALTER TABLE ch4_compat.products ENABLE TRIGGER ALL;"""),
+        ("pg_get_triggerdef()", """
+            SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname = 'orders_history';"""),
+        ("DROP TRIGGER", """
+            DROP TRIGGER orders_history ON ch4_compat.orders;"""),
+        # Leave no triggers behind for the DML tests that follow
+        ("DROP FUNCTION ... CASCADE (statement trigger)", """
+            DROP FUNCTION ch4_compat.log_statement() CASCADE;"""),
+        ("DROP FUNCTION ... CASCADE (BEFORE trigger)", """
+            DROP FUNCTION ch4_compat.round_total() CASCADE;"""),
+        ("ALTER TABLE DISABLE TRIGGER USER", """
+            ALTER TABLE ch4_compat.orders DISABLE TRIGGER USER;"""),
+    ]
+    run(supported_triggers, expected_pass=True)
 
     # =========================================================================
     section("DML/QUERY — SUPPORTED (expected to succeed)")
@@ -396,16 +527,12 @@ def main():
         ("ALTER TABLE ADD COLUMN ... NOT NULL", """
             ALTER TABLE ch4_compat.products ADD COLUMN weight int NOT NULL;"""),
         # --- Functions/Procedures/Triggers ---
-        ("CREATE FUNCTION (PL/pgSQL)", """
-            CREATE FUNCTION ch4_compat.greet(n text)
-            RETURNS text LANGUAGE plpgsql AS $$
-            BEGIN RETURN 'Hello, ' || n; END; $$;"""),
-        ("CREATE PROCEDURE", """
-            CREATE PROCEDURE ch4_compat.do_nothing()
-            LANGUAGE SQL AS $$ SELECT 1; $$;"""),
-        ("CREATE TRIGGER", """
-            CREATE TRIGGER audit_insert AFTER INSERT ON ch4_compat.users
-            FOR EACH ROW EXECUTE FUNCTION ch4_compat.noop_fn();"""),
+        # As in PostgreSQL, ALL includes the system triggers behind foreign keys
+        ("ALTER TABLE ENABLE TRIGGER ALL (foreign key)", """
+            ALTER TABLE ch4_compat.orders ENABLE TRIGGER ALL;"""),
+        ("CREATE TRIGGER ... TRUNCATE", """
+            CREATE TRIGGER orders_truncate AFTER TRUNCATE ON ch4_compat.orders
+            FOR EACH STATEMENT EXECUTE FUNCTION ch4_compat.log_order();"""),
         ("CREATE AGGREGATE", """
             CREATE AGGREGATE ch4_compat.my_sum(integer) (
                 SFUNC = int4pl, STYPE = integer, INITCOND = '0'
@@ -468,7 +595,7 @@ def main():
         # --- Event triggers ---
         ("CREATE EVENT TRIGGER", """
             CREATE EVENT TRIGGER ch4_compat_evt ON ddl_command_start
-            EXECUTE FUNCTION ch4_compat.noop_fn();"""),
+            EXECUTE FUNCTION ch4_compat.log_order();"""),
         # --- Operators ---
         ("CREATE OPERATOR", """
             CREATE OPERATOR ch4_compat.=== (
@@ -522,8 +649,6 @@ def main():
         # --- Table operations ---
         ("TRUNCATE", """
             TRUNCATE ch4_compat.products;"""),
-        ("LOCK TABLE", """
-            LOCK TABLE ch4_compat.users IN ACCESS EXCLUSIVE MODE;"""),
         # --- Maintenance ---
         ("VACUUM", """
             VACUUM ch4_compat.users;"""),
@@ -533,17 +658,27 @@ def main():
             CLUSTER ch4_compat.users;"""),
         ("REINDEX", """
             REINDEX TABLE ch4_compat.users;"""),
-        # --- Transactions/Cursors ---
-        ("SAVEPOINT", """
-            SAVEPOINT test_sp;"""),
-        ("CURSOR (DECLARE)", """
-            DECLARE cur CURSOR FOR SELECT * FROM ch4_compat.users;"""),
+        # SAVEPOINT, DECLARE CURSOR, and LOCK TABLE only work inside a transaction
+        # block, so dsql_compat_transactions.py tests them.
         # --- Prepared statements ---
         ("PREPARE statement", """
             PREPARE user_query AS SELECT * FROM ch4_compat.users WHERE email = $1;"""),
-        # --- Anonymous blocks ---
-        ("DO (anonymous block)", """
-            DO $$ BEGIN RAISE NOTICE 'hello'; END $$;"""),
+        # --- PL/pgSQL features DSQL doesn't support ---
+        ("PL/pgSQL EXCEPTION block", """
+            DO $$
+            BEGIN
+                RAISE EXCEPTION 'trapped';
+            EXCEPTION WHEN raise_exception THEN NULL;
+            END $$;"""),
+        ("PL/pgSQL explicit cursor", """
+            DO $$
+            DECLARE c CURSOR FOR SELECT id FROM ch4_compat.users;
+            BEGIN
+                OPEN c;
+                CLOSE c;
+            END $$;"""),
+        ("PL/pgSQL RAISE LOG", """
+            DO $$ BEGIN RAISE LOG 'hello'; END $$;"""),
         # --- SET/SHOW ---
         ("SET local config", """
             SET LOCAL work_mem = '64MB';"""),

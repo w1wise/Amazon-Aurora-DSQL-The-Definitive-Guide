@@ -105,5 +105,5 @@ output "witness_region" {
 }
 
 output "verify_command" {
-  value = "python ../python/verify_multi_region.py --cluster-id-1 ${aws_dsql_cluster.cluster_1.identifier} --region-1 ${var.region_1} --cluster-id-2 ${aws_dsql_cluster.cluster_2.identifier} --region-2 ${var.region_2}"
+  value = "python ../../python/verify_multi_region.py --cluster-id-1 ${aws_dsql_cluster.cluster_1.identifier} --region-1 ${var.region_1} --cluster-id-2 ${aws_dsql_cluster.cluster_2.identifier} --region-2 ${var.region_2}"
 }

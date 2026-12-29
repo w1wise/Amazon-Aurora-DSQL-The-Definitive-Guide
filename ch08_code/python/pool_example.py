@@ -30,7 +30,7 @@ def make_pool(cluster_id, region, user, min_size=2, max_size=20):
             "host": endpoint_for(cluster_id, region),
             "region": region,
             "user": user,
-            "autocommit": True,                     # no accidental SAVEPOINTs (dsql_helper.py)
+            "autocommit": True,                     # transaction() is a real BEGIN/COMMIT
         },
         min_size=min_size,                          # small, to protect the burst bucket
         max_size=max_size,                          # sized with Little's Law (sizing.py)

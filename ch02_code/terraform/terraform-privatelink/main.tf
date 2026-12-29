@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = ">= 6.61"   # aws_dsql_cluster_policy
+      version = ">= 6.61" # aws_dsql_cluster_policy
     }
   }
 }

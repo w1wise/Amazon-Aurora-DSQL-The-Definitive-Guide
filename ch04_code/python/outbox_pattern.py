@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Amazon Aurora DSQL: The Definitive Guide, by Wendy L. Wise
 
-Transactional outbox pattern as a trigger replacement.
+Transactional outbox pattern: hand events to other systems reliably.
+
+Triggers run inside your transaction, so use one when the side effect stays
+in the database. Use an outbox when the event has to leave it.
 
 The order and its event commit atomically. A worker then claims pending
 events with SELECT ... FOR UPDATE, so two workers that grab the same events
@@ -32,7 +35,7 @@ def create_order_with_event(conn, customer_id: str, total: float) -> str:
             "INSERT INTO ch4_outbox.orders (id, customer_id, total) VALUES (%s, %s, %s);",
             (order_id, customer_id, total),
         )
-        # Instead of a trigger, write to the outbox table in the same transaction
+        # Write the event to the outbox table in the same transaction
         cur.execute(
             """INSERT INTO ch4_outbox.outbox (id, event_type, payload, created_at)
                VALUES (%s, %s, %s, now());""",

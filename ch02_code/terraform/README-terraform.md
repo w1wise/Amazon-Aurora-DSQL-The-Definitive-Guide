@@ -15,7 +15,7 @@ Ensure your AWS credentials are valid (`aws sts get-caller-identity`).
 
 | # | Directory | What it creates | Cleanup |
 |---|---|---|---|
-| 1 | `terraform/` | Single-region DSQL cluster | `terraform destroy` |
+| 1 | `terraform-single-region/` | Single-region DSQL cluster | `terraform destroy` |
 | 2 | `terraform-multi-region/` | Two linked clusters + witness region | `terraform destroy` |
 | 3 | `terraform-iam/` | App runtime + migration IAM roles | `terraform destroy` |
 | 4 | `terraform-privatelink/` | VPC + DSQL cluster + VPC endpoint | `terraform destroy` |
@@ -33,7 +33,7 @@ terraform destroy   # Delete everything (type "yes" to confirm)
 ## 1. Single-Region Cluster
 
 ```bash
-cd terraform
+cd terraform-single-region
 terraform init && terraform apply
 ```
 
@@ -47,6 +47,8 @@ terraform init && terraform apply
 ```
 
 Creates two clusters (us-east-1 + us-east-2), a witness in us-west-2, and peers them with two `aws_dsql_cluster_peering` resources (AWS provider 6.x), so one `terraform apply` does everything. Outputs both endpoints and a `verify_multi_region.py` command.
+
+This project covers two Regions plus a witness. The AWS provider requires `witness_region` for multi-Region clusters, so create a three-Region cluster (which has no witness) with `../python/create_three_region_cluster.py` or `../cloudformation/three-region.yaml`.
 
 ## 3. IAM Roles (Least Privilege)
 
@@ -73,20 +75,6 @@ terraform init && terraform apply
 
 Creates a VPC, private subnets, a DSQL cluster, a VPC interface endpoint for connections, and a resource-based policy (`aws_dsql_cluster_policy`, AWS provider 6.61+) that denies connections from outside the VPC. Applications in the VPC connect to the `privatelink_endpoint` output, which has the form `<cluster-id>.<service-identifier>.<region>.on.aws`, not the public endpoint. After you apply it, you can't connect from outside the VPC.
 
-
-```bash
-aws cloudformation deploy \
-  --template-file cloudformation/single-region.yaml \
-  --stack-name dsql-book-ch2 \
-  --region us-east-1
-
-# View outputs
-aws cloudformation describe-stacks --stack-name dsql-book-ch2 \
-  --query 'Stacks[0].Outputs' --output table --region us-east-1
-
-# Cleanup
-aws cloudformation delete-stack --stack-name dsql-book-ch2 --region us-east-1
-```
 
 ## Cleanup
 

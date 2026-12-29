@@ -18,7 +18,7 @@ variable "region" {
 }
 
 variable "cluster_arn" {
-  description = "ARN of the DSQL cluster to grant access to (get from: terraform -chdir=../terraform output cluster_arn)"
+  description = "ARN of the DSQL cluster to grant access to (get from: terraform -chdir=../terraform-single-region output -raw cluster_arn)"
   type        = string
 }
 

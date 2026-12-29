@@ -22,9 +22,12 @@ const pool = new AuroraDSQLPool({
 const MAX_ATTEMPTS = 8;
 const BASE_DELAY_MS = 20;
 const MAX_DELAY_MS = 2000;
+// 40001: OCC conflict. XX000: server unavailable.
+const RETRYABLE = new Set(["40001", "XX000"]);
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// The Chapter 7 wrapper, unchanged: retry OCC conflicts (SQLSTATE 40001).
+// The Chapter 7 wrapper, unchanged. work must be safe to repeat.
 async function runInTransaction<T>(
   client: PoolClient,
   work: (client: PoolClient) => Promise<T>,
@@ -37,8 +40,9 @@ async function runInTransaction<T>(
       await client.query("COMMIT");
       return result;
     } catch (err: any) {
-      await client.query("ROLLBACK");
-      if (err?.code !== "40001" || attempt === maxAttempts - 1) {
+      // don't mask the original error
+      await client.query("ROLLBACK").catch(() => {});
+      if (!RETRYABLE.has(err?.code) || attempt === maxAttempts - 1) {
         throw err; // non-retryable, or out of attempts
       }
       const ceiling = Math.min(MAX_DELAY_MS, BASE_DELAY_MS * 2 ** attempt);

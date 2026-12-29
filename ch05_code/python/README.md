@@ -20,7 +20,7 @@ Three-step workflow: create a cluster, run the tests, then explicitly delete the
 python create_cluster.py --region us-east-1
 ```
 
-This creates a single-region cluster and polls until ACTIVE (~30-60 seconds). Note the cluster ID printed at the end.
+This creates a single-region cluster and polls until ACTIVE (usually a few seconds). Note the cluster ID printed at the end.
 
 ### Step 2: Run the tests
 
@@ -74,7 +74,7 @@ If the test script fails mid-run, connect manually and drop:
 
 ```sql
 DROP SCHEMA IF EXISTS ch5_test CASCADE;
-DROP SCHEMA IF EXISTS ch5_ecom CASCADE;
+DROP SCHEMA IF EXISTS ch5_shop CASCADE;
 ```
 
 Then delete the cluster:

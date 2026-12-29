@@ -206,7 +206,7 @@ def main():
         ("information_schema.schemata", "SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'ch4_cat';"),
         # Parameters
         ("information_schema.parameters", "SELECT * FROM information_schema.parameters LIMIT 5;"),
-        # Triggers (view exists even if triggers unsupported)
+        # Triggers
         ("information_schema.triggers", "SELECT * FROM information_schema.triggers LIMIT 5;"),
     ]
 

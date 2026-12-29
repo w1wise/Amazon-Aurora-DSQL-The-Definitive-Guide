@@ -249,6 +249,15 @@ def main():
             REVOKE ALL ON ALL SEQUENCES IN SCHEMA ch4_perms FROM ch4_test_role;"""),
         ("GRANT EXECUTE ON FUNCTION", """
             GRANT EXECUTE ON FUNCTION ch4_perms.user_count() TO ch4_test_role;"""),
+        # Accepted, even though DSQL has no TRUNCATE statement
+        ("GRANT TRUNCATE ON TABLE", """
+            GRANT TRUNCATE ON ch4_perms.users TO ch4_test_role;"""),
+        ("GRANT REFERENCES ON TABLE", """
+            GRANT REFERENCES ON ch4_perms.users TO ch4_test_role;"""),
+        ("GRANT USAGE ON TYPE", """
+            GRANT USAGE ON TYPE ch4_perms.email_type TO ch4_test_role;"""),
+        ("GRANT EXECUTE ON ROUTINE", """
+            GRANT EXECUTE ON ROUTINE ch4_perms.user_count() TO ch4_test_role;"""),
         ("GRANT ON ALL FUNCTIONS IN SCHEMA", """
             GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ch4_perms TO ch4_test_role;"""),
         ("REVOKE EXECUTE ON FUNCTION", """
@@ -288,6 +297,9 @@ def main():
         ("ALTER DEFAULT PRIVILEGES (functions)", """
             ALTER DEFAULT PRIVILEGES IN SCHEMA ch4_perms
             GRANT EXECUTE ON FUNCTIONS TO ch4_test_role;"""),
+        ("ALTER DEFAULT PRIVILEGES (types)", """
+            ALTER DEFAULT PRIVILEGES IN SCHEMA ch4_perms
+            GRANT USAGE ON TYPES TO ch4_test_role;"""),
         ("REVOKE DEFAULT PRIVILEGES (tables)", """
             ALTER DEFAULT PRIVILEGES IN SCHEMA ch4_perms
             REVOKE SELECT ON TABLES FROM ch4_test_role;"""),
@@ -403,12 +415,6 @@ def main():
             CREATE TABLESPACE ch4_space LOCATION '/tmp/ch4';"""),
         ("GRANT ON DATABASE", """
             GRANT CONNECT ON DATABASE postgres TO ch4_test_role;"""),
-        ("GRANT TRUNCATE ON TABLE", """
-            GRANT TRUNCATE ON ch4_perms.users TO ch4_test_role;"""),
-        ("GRANT REFERENCES ON TABLE", """
-            GRANT REFERENCES ON ch4_perms.users TO ch4_test_role;"""),
-        ("GRANT USAGE ON TYPE", """
-            GRANT USAGE ON TYPE ch4_perms.email_type TO ch4_test_role;"""),
         ("pg_read_all_data role", """
             GRANT pg_read_all_data TO ch4_test_role;"""),
         ("pg_write_all_data role", """

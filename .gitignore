@@ -22,3 +22,6 @@ venv/
 # Node / Java build output
 node_modules/
 target/
+
+# Chapter 9 experiment output (regenerated on every run)
+ch09_code/python/results/
