@@ -84,6 +84,12 @@ for region in us-east-1 us-east-2 us-west-2; do
     --stack-name dsql-book-3r --region $region \
     --parameter-overrides "ClusterArns=$ARNS"
 done
+
+# The stacks finish before the clusters do, so wait until all three are ACTIVE
+for region in us-east-1 us-east-2 us-west-2; do
+  id=$(arn $region)
+  aws dsql wait cluster-active --region $region --identifier "${id##*/}"
+done
 ```
 
 A cluster you never peer stays in `PENDING_SETUP` and counts against your multi-Region quota until you delete it.
