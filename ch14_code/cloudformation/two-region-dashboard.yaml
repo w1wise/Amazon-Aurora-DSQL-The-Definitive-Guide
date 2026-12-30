@@ -27,7 +27,7 @@ Resources:
              ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdA}"]
            ]}},
           {"type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
-           "properties": {"title": "${RegionA}: conflict rate", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "properties": {"title": "${RegionA}: conflict rate", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0, "max": 100}},
            "metrics": [
              [{"expression": "100 * c / t", "label": "Conflicts per 100 transactions", "id": "r"}],
              ["AWS/AuroraDSQL", "OccConflicts", "ClusterId", "${ClusterIdA}", {"id": "c", "visible": false}],
@@ -55,7 +55,7 @@ Resources:
              ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdB}"]
            ]}},
           {"type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
-           "properties": {"title": "${RegionB}: conflict rate", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "properties": {"title": "${RegionB}: conflict rate", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0, "max": 100}},
            "metrics": [
              [{"expression": "100 * c / t", "label": "Conflicts per 100 transactions", "id": "r"}],
              ["AWS/AuroraDSQL", "OccConflicts", "ClusterId", "${ClusterIdB}", {"id": "c", "visible": false}],
