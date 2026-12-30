@@ -1,0 +1,453 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 14 - Dashboard and alarms for one DSQL cluster
+
+# Deploy one stack per cluster, in the cluster's own Region.
+# The thresholds are starting points. Replace them with your own numbers
+# after you have watched normal traffic for a week or two.
+
+Parameters:
+  ClusterId:
+    Type: String
+  AppNamespace:
+    Type: String
+    Default: Payments
+    Description: CloudWatch namespace your application reports to
+  ServiceName:
+    Type: String
+    Description: Value of the Service dimension in your application metrics
+  PageTopicArn:
+    Type: String
+    Description: SNS topic that wakes someone up
+  TicketTopicArn:
+    Type: String
+    Description: SNS topic that opens a ticket or posts to a channel
+  FailedPercent:
+    Type: Number
+    Default: 1
+  P99Milliseconds:
+    Type: Number
+    Default: 500
+  ConflictPercent:
+    Type: Number
+    Default: 5
+  CommitMilliseconds:
+    Type: Number
+    Default: 100
+    Description: Raise this for a multi-Region cluster with distant peers
+  OpenConnectionLimit:
+    Type: Number
+    Default: 8000
+    Description: 80% of the default limit of 10,000
+  HourlyDpuLimit:
+    Type: Number
+    Description: Monthly DPU budget / 730 hours * 0.8
+  TestDpuLimit:
+    Type: Number
+    Default: 0
+    Description: Most DPUs a load test may use in a day. 0 means no alarm.
+  StorageBytes:
+    Type: Number
+    Default: 8796093022208
+    Description: 80% of the default 10 TiB limit
+  ScanPercent:
+    Type: Number
+    Default: 60
+    Description: Share of load, not counting time spent waiting on clients
+  ScannedRowsLimit:
+    Type: Number
+    Default: 10000000
+    Description: Rows one statement may scan in 5 minutes
+
+Conditions:
+  LoadTest: !Not [!Equals [!Ref TestDpuLimit, 0]]
+
+Resources:
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub |
+        {"widgets": [
+          {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6,
+           "properties": {"title": "Failed transactions (application)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             [{"expression": "100 * f / n", "label": "Failed %", "id": "p"}],
+             ["${AppNamespace}", "Failed", "Service", "${ServiceName}", {"id": "f", "visible": false}],
+             ["${AppNamespace}", "Failed", "Service", "${ServiceName}", {"id": "n", "stat": "SampleCount", "visible": false}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6,
+           "properties": {"title": "Transaction time, ms (application)", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["${AppNamespace}", "TransactionTime", "Service", "${ServiceName}", {"stat": "p50", "label": "p50"}],
+             ["${AppNamespace}", "TransactionTime", "Service", "${ServiceName}", {"stat": "p99", "label": "p99"}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
+           "properties": {"title": "Transactions", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterId}", {"label": "All"}],
+             ["AWS/AuroraDSQL", "ReadOnlyTransactions", "ClusterId", "${ClusterId}", {"label": "Read-only"}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
+           "properties": {"title": "Conflict rate", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             [{"expression": "100 * c / t", "label": "Conflicts per 100 transactions", "id": "r"}],
+             ["AWS/AuroraDSQL", "OccConflicts", "ClusterId", "${ClusterId}", {"id": "c", "visible": false}],
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterId}", {"id": "t", "visible": false}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 12, "width": 12, "height": 6,
+           "properties": {"title": "Commit latency, ms", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterId}", {"stat": "p50", "label": "p50"}],
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterId}", {"stat": "p99", "label": "p99"}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 12, "width": 6, "height": 6,
+           "properties": {"title": "Open connections", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Maximum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/Usage", "ResourceCount", "Service", "AuroraDSQL", "Type", "Resource", "Resource", "ClusterConnectionCount", "ResourceId", "cluster/${ClusterId}", "Class", "None", {"label": "Open connections", "stat": "Maximum"}]
+           ]}},
+          {"type": "metric", "x": 18, "y": 12, "width": 6, "height": 6,
+           "properties": {"title": "New connections per second", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             [{"expression": "(a + b) / 60", "label": "New connections per second", "id": "n"}],
+             ["AWS/Usage", "CallCount", "Service", "AuroraDSQL", "Type", "API", "Resource", "DbConnect", "ResourceId", "cluster/${ClusterId}", "Class", "None", {"id": "a", "visible": false}],
+             ["AWS/Usage", "CallCount", "Service", "AuroraDSQL", "Type", "API", "Resource", "DbConnectAdmin", "ResourceId", "cluster/${ClusterId}", "Class", "None", {"id": "b", "visible": false}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 18, "width": 12, "height": 6,
+           "properties": {"title": "DPUs by type", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}}, "stacked": true,
+           "metrics": [
+             ["AWS/AuroraDSQL", "ComputeDPU", "ClusterId", "${ClusterId}"],
+             ["AWS/AuroraDSQL", "ReadDPU", "ClusterId", "${ClusterId}"],
+             ["AWS/AuroraDSQL", "WriteDPU", "ClusterId", "${ClusterId}"],
+             ["AWS/AuroraDSQL", "MultiRegionWriteDPU", "ClusterId", "${ClusterId}"],
+             ["AWS/AuroraDSQL", "StreamDPU", "ClusterId", "${ClusterId}"],
+             ["AWS/AuroraDSQL", "AuditDPU", "ClusterId", "${ClusterId}"]
+           ]}},
+          {"type": "metric", "x": 12, "y": 18, "width": 12, "height": 6,
+           "properties": {"title": "Storage, bytes", "region": "${AWS::Region}", "view": "timeSeries", "stat": "Average", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "ClusterStorageSize", "ClusterId", "${ClusterId}"]
+           ]}}
+        ]}
+
+  # Page someone: customers can feel these.
+  FailedTransactions:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-FailedTransactions'
+      AlarmDescription: More than the allowed percentage of transactions fail
+      AlarmActions: [!Ref PageTopicArn]
+      OKActions: [!Ref PageTopicArn]
+      TreatMissingData: notBreaching
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: !Ref FailedPercent
+      ComparisonOperator: GreaterThanThreshold
+      Metrics:
+        - Id: result
+          Label: Failed transactions (%)
+          Expression: 'IF(n >= 50, 100 * f / n, 0)'
+        - Id: f
+          ReturnData: false
+          MetricStat:
+            Stat: Sum
+            Period: 60
+            Metric:
+              Namespace: !Ref AppNamespace
+              MetricName: Failed
+              Dimensions:
+                - {Name: Service, Value: !Ref ServiceName}
+        - Id: n
+          ReturnData: false
+          MetricStat:
+            Stat: SampleCount
+            Period: 60
+            Metric:
+              Namespace: !Ref AppNamespace
+              MetricName: Failed
+              Dimensions:
+                - {Name: Service, Value: !Ref ServiceName}
+
+  SlowTransactions:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-SlowTransactions'
+      AlarmDescription: p99 transaction time is too high
+      AlarmActions: [!Ref PageTopicArn]
+      OKActions: [!Ref PageTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: !Ref AppNamespace
+      MetricName: TransactionTime
+      Dimensions:
+        - {Name: Service, Value: !Ref ServiceName}
+      ExtendedStatistic: p99
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: !Ref P99Milliseconds
+      ComparisonOperator: GreaterThanThreshold
+
+  # Open a ticket: these can wait until morning.
+  ConflictRate:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ConflictRate'
+      AlarmDescription: Conflicts are high compared with total transactions
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: !Ref ConflictPercent
+      ComparisonOperator: GreaterThanThreshold
+      Metrics:
+        - Id: result
+          Label: Conflicts per 100 transactions
+          Expression: 'IF(t >= 100, 100 * c / t, 0)'
+        - Id: c
+          ReturnData: false
+          MetricStat:
+            Stat: Sum
+            Period: 300
+            Metric:
+              Namespace: AWS/AuroraDSQL
+              MetricName: OccConflicts
+              Dimensions:
+                - {Name: ClusterId, Value: !Ref ClusterId}
+        - Id: t
+          ReturnData: false
+          MetricStat:
+            Stat: Sum
+            Period: 300
+            Metric:
+              Namespace: AWS/AuroraDSQL
+              MetricName: TotalTransactions
+              Dimensions:
+                - {Name: ClusterId, Value: !Ref ClusterId}
+
+  CommitLatency:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-CommitLatency'
+      AlarmDescription: Slow commits (p99) are above their normal range
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: CommitLatency
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      ExtendedStatistic: p99
+      Period: 300
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: !Ref CommitMilliseconds
+      ComparisonOperator: GreaterThanThreshold
+
+  QueryTimeouts:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-QueryTimeouts'
+      AlarmDescription: A transaction reached the 5-minute limit
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: QueryTimeouts
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+
+  OpenConnections:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-OpenConnections'
+      AlarmDescription: Open connections are near the cluster limit
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/Usage
+      MetricName: ResourceCount
+      Dimensions:
+        - {Name: Service, Value: AuroraDSQL}
+        - {Name: Type, Value: Resource}
+        - {Name: Resource, Value: ClusterConnectionCount}
+        - {Name: ResourceId, Value: !Sub 'cluster/${ClusterId}'}
+        - {Name: Class, Value: None}
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: !Ref OpenConnectionLimit
+      ComparisonOperator: GreaterThanThreshold
+
+  ConnectionRate:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ConnectionRate'
+      AlarmDescription: New connections per second are near the limit of 100
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      EvaluationPeriods: 5
+      DatapointsToAlarm: 3
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      Metrics:
+        - Id: result
+          Label: New connections per second
+          Expression: '(a + b) / 60'
+        - Id: a
+          ReturnData: false
+          MetricStat:
+            Stat: Sum
+            Period: 60
+            Metric:
+              Namespace: AWS/Usage
+              MetricName: CallCount
+              Dimensions:
+                - {Name: Service, Value: AuroraDSQL}
+                - {Name: Type, Value: API}
+                - {Name: Resource, Value: DbConnect}
+                - {Name: ResourceId, Value: !Sub 'cluster/${ClusterId}'}
+                - {Name: Class, Value: None}
+        - Id: b
+          ReturnData: false
+          MetricStat:
+            Stat: Sum
+            Period: 60
+            Metric:
+              Namespace: AWS/Usage
+              MetricName: CallCount
+              Dimensions:
+                - {Name: Service, Value: AuroraDSQL}
+                - {Name: Type, Value: API}
+                - {Name: Resource, Value: DbConnectAdmin}
+                - {Name: ResourceId, Value: !Sub 'cluster/${ClusterId}'}
+                - {Name: Class, Value: None}
+
+  HourlyDpu:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-HourlyDpu'
+      AlarmDescription: DPU use in the last hour is above the budget
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: TotalDPU
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      Statistic: Sum
+      Period: 3600
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: !Ref HourlyDpuLimit
+      ComparisonOperator: GreaterThanThreshold
+
+  # For a test cluster: the most a load test may use in 24 hours.
+  TestBudget:
+    Type: AWS::CloudWatch::Alarm
+    Condition: LoadTest
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-TestBudget'
+      AlarmDescription: The load test has used its DPU budget. Stop it.
+      AlarmActions: [!Ref PageTopicArn]
+      OKActions: [!Ref PageTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: TotalDPU
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      Statistic: Sum
+      Period: 86400
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: !Ref TestDpuLimit
+      ComparisonOperator: GreaterThanThreshold
+
+  StorageSize:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-StorageSize'
+      AlarmDescription: Storage is near the cluster limit
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: ClusterStorageSize
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      Statistic: Maximum
+      Period: 3600
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: !Ref StorageBytes
+      ComparisonOperator: GreaterThanThreshold
+
+  AuditDeliveryMissing:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-AuditDeliveryMissing'
+      AlarmDescription: Audit logging is on, but delivery is not set up
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      TreatMissingData: notBreaching
+      Namespace: AWS/AuroraDSQL
+      MetricName: AuditLogDeliveryNotConfigured
+      Dimensions:
+        - {Name: ClusterId, Value: !Ref ClusterId}
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      DatapointsToAlarm: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+
+  # Most of the database's time is going to reading ranges of keys.
+  ScanHeavyLoad:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-ScanHeavyLoad'
+      AlarmDescription: SequentialScanRead takes most of the database load
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      EvaluationInterval: 60
+      EvaluationCriteria:
+        PromQLCriteria:
+          PendingPeriod: 0
+          RecoveryPeriod: 0
+          Query: !Sub |
+            100 * sum(sum_over_time({"db.active_sessions.avg",
+              "@resource.aws.auroradsql.cluster_id"="${ClusterId}",
+              "db.wait.event"="SequentialScanRead"}[10m]))
+            / sum(sum_over_time({"db.active_sessions.avg",
+              "@resource.aws.auroradsql.cluster_id"="${ClusterId}",
+              "db.wait.event"!="ClientRead"}[10m]))
+            > ${ScanPercent}
+            and sum(avg_over_time({"db.active_sessions.avg",
+              "@resource.aws.auroradsql.cluster_id"="${ClusterId}",
+              "db.wait.event"!="ClientRead"}[10m])) > 0.5
+
+  # One statement is scanning too much. Needs statement statistics.
+  LargeRepeatedScans:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: !Sub '${AWS::StackName}-LargeRepeatedScans'
+      AlarmDescription: One statement scans too many rows. See db.query.id
+      AlarmActions: [!Ref TicketTopicArn]
+      OKActions: [!Ref TicketTopicArn]
+      EvaluationInterval: 60
+      EvaluationCriteria:
+        PromQLCriteria:
+          PendingPeriod: 0
+          RecoveryPeriod: 600
+          Query: !Sub |
+            sum by ("db.query.id") (sum_over_time({
+              "aws.dsql.query.scanned_rows",
+              "@resource.aws.dsql.cluster_id"="${ClusterId}"}[5m]))
+            > ${ScannedRowsLimit}

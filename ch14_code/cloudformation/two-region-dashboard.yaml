@@ -1,0 +1,80 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Chapter 14 - Two peer clusters side by side on one dashboard
+
+# Deploy this once, in either Region. Alarms can't watch another Region,
+# so deploy monitoring.yaml in each peer Region for those.
+
+Parameters:
+  ClusterIdA:
+    Type: String
+  RegionA:
+    Type: String
+  ClusterIdB:
+    Type: String
+  RegionB:
+    Type: String
+
+Resources:
+  Dashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Ref AWS::StackName
+      DashboardBody: !Sub |
+        {"widgets": [
+          {"type": "metric", "x": 0, "y": 0, "width": 12, "height": 6,
+           "properties": {"title": "${RegionA}: transactions", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdA}"]
+           ]}},
+          {"type": "metric", "x": 0, "y": 6, "width": 12, "height": 6,
+           "properties": {"title": "${RegionA}: conflict rate", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             [{"expression": "100 * c / t", "label": "Conflicts per 100 transactions", "id": "r"}],
+             ["AWS/AuroraDSQL", "OccConflicts", "ClusterId", "${ClusterIdA}", {"id": "c", "visible": false}],
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdA}", {"id": "t", "visible": false}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 12, "width": 12, "height": 6,
+           "properties": {"title": "${RegionA}: commit latency, ms", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterIdA}", {"stat": "p50", "label": "p50"}],
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterIdA}", {"stat": "p99", "label": "p99"}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 18, "width": 12, "height": 6,
+           "properties": {"title": "${RegionA}: open connections", "region": "${RegionA}", "view": "timeSeries", "stat": "Maximum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/Usage", "ResourceCount", "Service", "AuroraDSQL", "Type", "Resource", "Resource", "ClusterConnectionCount", "ResourceId", "cluster/${ClusterIdA}", "Class", "None", {"label": "Open connections", "stat": "Maximum"}]
+           ]}},
+          {"type": "metric", "x": 0, "y": 24, "width": 12, "height": 6,
+           "properties": {"title": "${RegionA}: total DPUs", "region": "${RegionA}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "TotalDPU", "ClusterId", "${ClusterIdA}"]
+           ]}},
+          {"type": "metric", "x": 12, "y": 0, "width": 12, "height": 6,
+           "properties": {"title": "${RegionB}: transactions", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdB}"]
+           ]}},
+          {"type": "metric", "x": 12, "y": 6, "width": 12, "height": 6,
+           "properties": {"title": "${RegionB}: conflict rate", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             [{"expression": "100 * c / t", "label": "Conflicts per 100 transactions", "id": "r"}],
+             ["AWS/AuroraDSQL", "OccConflicts", "ClusterId", "${ClusterIdB}", {"id": "c", "visible": false}],
+             ["AWS/AuroraDSQL", "TotalTransactions", "ClusterId", "${ClusterIdB}", {"id": "t", "visible": false}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 12, "width": 12, "height": 6,
+           "properties": {"title": "${RegionB}: commit latency, ms", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterIdB}", {"stat": "p50", "label": "p50"}],
+             ["AWS/AuroraDSQL", "CommitLatency", "ClusterId", "${ClusterIdB}", {"stat": "p99", "label": "p99"}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 18, "width": 12, "height": 6,
+           "properties": {"title": "${RegionB}: open connections", "region": "${RegionB}", "view": "timeSeries", "stat": "Maximum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/Usage", "ResourceCount", "Service", "AuroraDSQL", "Type", "Resource", "Resource", "ClusterConnectionCount", "ResourceId", "cluster/${ClusterIdB}", "Class", "None", {"label": "Open connections", "stat": "Maximum"}]
+           ]}},
+          {"type": "metric", "x": 12, "y": 24, "width": 12, "height": 6,
+           "properties": {"title": "${RegionB}: total DPUs", "region": "${RegionB}", "view": "timeSeries", "stat": "Sum", "period": 60, "yAxis": {"left": {"min": 0}},
+           "metrics": [
+             ["AWS/AuroraDSQL", "TotalDPU", "ClusterId", "${ClusterIdB}"]
+           ]}}
+        ]}
